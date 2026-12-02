@@ -1,0 +1,413 @@
+package carrier_test
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/afluem/bounce"
+
+	"github.com/afluem/carrier"
+)
+
+const raw = "From: a@example.org\r\nTo: b@example.com\r\nSubject: hi\r\n\r\nhello\r\n.leading dot\r\n"
+
+func message() carrier.Message {
+	return carrier.Message{From: "bounce@example.org", To: []string{"b@example.com"}, Raw: []byte(raw)}
+}
+
+func dialer(mx *fakeMX) *carrier.Dialer {
+	return &carrier.Dialer{HELO: "o1.example.org", Port: mx.port(), CommandTimeout: 2 * time.Second, DataTimeout: 2 * time.Second}
+}
+
+func dial(t *testing.T, d *carrier.Dialer, mx *fakeMX) *carrier.Session {
+	t.Helper()
+	s, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func asError(t *testing.T, err error) *carrier.Error {
+	t.Helper()
+	var e *carrier.Error
+	if !errors.As(err, &e) {
+		t.Fatalf("error %v (%T) is not a *carrier.Error", err, err)
+	}
+	return e
+}
+
+func TestSendOverVerifiedTLS(t *testing.T) {
+	cfg, roots := certificate(t, "mx.example.com")
+	mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+	d := dialer(mx)
+	d.RootCAs = roots
+	var trace []string
+	d.Trace = func(from, text string, _ time.Duration) { trace = append(trace, from+" "+text) }
+	s := dial(t, d, mx)
+
+	if s.TLS() == nil || !s.Verified() || !s.OfferedStartTLS() {
+		t.Fatalf("TLS %v, verified %v, offered %v; want a verified TLS session", s.TLS(), s.Verified(), s.OfferedStartTLS())
+	}
+	res, err := s.Send(t.Context(), message())
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	want := carrier.Reply{Code: 250, Enhanced: "2.0.0", Text: "Ok: queued as Q1", Remote: s.Remote(), QueueID: "Q1"}
+	if res.Reply != want || len(res.Refused) != 0 {
+		t.Errorf("Send = %+v, want reply %+v", res, want)
+	}
+	if got := mx.delivered(); len(got) != 1 || got[0] != strings.ReplaceAll(raw, "\r\n", "\n") {
+		t.Errorf("server got %q", got)
+	}
+	if !slices.Contains(mx.got(), "MAIL FROM:<bounce@example.org>") || !slices.Contains(mx.got(), "EHLO o1.example.org") {
+		t.Errorf("commands %q", mx.got())
+	}
+	if s.Sent() != 1 {
+		t.Errorf("Sent = %d, want 1", s.Sent())
+	}
+	joined := strings.Join(trace, "\n")
+	if !strings.Contains(joined, "certificate verified") || !strings.Contains(joined, "C <message, ") || strings.Contains(joined, "hello") {
+		t.Errorf("trace does not show TLS and the size without the body:\n%s", joined)
+	}
+}
+
+func TestSessionCarriesMessages(t *testing.T) {
+	mx := newFakeMX(t)
+	s := dial(t, dialer(mx), mx)
+	for i := range 3 {
+		res, err := s.Send(t.Context(), message())
+		if err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+		if want := "Q" + string(rune('1'+i)); res.Reply.QueueID != want {
+			t.Errorf("Send %d queue ID %q, want %q", i, res.Reply.QueueID, want)
+		}
+	}
+	if mx.connections() != 1 || s.Sent() != 3 {
+		t.Errorf("connections %d, sent %d; want 1 and 3", mx.connections(), s.Sent())
+	}
+}
+
+func TestRefusedRecipient(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if line == "RCPT TO:<gone@example.com>" {
+				return "550 5.1.1 <gone@example.com>: Recipient address rejected"
+			}
+			return ""
+		}
+	})
+	s := dial(t, dialer(mx), mx)
+	m := message()
+	m.To = []string{"gone@example.com", "b@example.com"}
+	res, err := s.Send(t.Context(), m)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if len(res.Refused) != 1 || res.Refused[0].To != "gone@example.com" {
+		t.Fatalf("Refused = %+v, want gone@example.com", res.Refused)
+	}
+	e := res.Refused[0].Err
+	if e.Temporary || e.Session || e.Stage != bounce.StageRCPT || e.Result.Category != bounce.CategoryRecipientUnknown || e.Reply.Enhanced != "5.1.1" {
+		t.Errorf("refusal %+v, want a permanent recipient_unknown at RCPT", e)
+	}
+	if res.Reply.Code != 250 || len(mx.delivered()) != 1 {
+		t.Errorf("reply %+v, delivered %d; want the message to the other recipient", res.Reply, len(mx.delivered()))
+	}
+}
+
+func TestEveryRecipientRefused(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") && !strings.Contains(line, "ok@") {
+				return "452 4.2.2 Mailbox full"
+			}
+			return ""
+		}
+	})
+	s := dial(t, dialer(mx), mx)
+	_, err := s.Send(t.Context(), message())
+	e := asError(t, err)
+	if !e.Temporary || e.Session || e.Stage != bounce.StageRCPT || e.Reply.Code != 452 {
+		t.Errorf("error %+v, want a temporary RCPT failure with the reply", e)
+	}
+	if slices.Contains(mx.got(), "DATA") {
+		t.Error("DATA was sent with no recipient accepted")
+	}
+	if err := s.Reset(t.Context()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	m := message()
+	m.To = []string{"ok@example.com"}
+	if _, err := s.Send(t.Context(), m); err != nil || !s.Usable() {
+		t.Errorf("Send after Reset: %v, usable %v", err, s.Usable())
+	}
+}
+
+func TestMessageRefused(t *testing.T) {
+	for _, tc := range []struct {
+		reply     string
+		temporary bool
+		category  bounce.Category
+	}{
+		{"451 4.7.28 Our system has detected an unusual rate of mail", true, bounce.CategoryRateLimited},
+		{"554 5.7.1 Message rejected as spam", false, bounce.CategoryPolicy},
+	} {
+		t.Run(tc.reply[:3], func(t *testing.T) {
+			mx := newFakeMX(t, func(m *fakeMX) {
+				m.reply = func(line string) string {
+					if line == "." {
+						return tc.reply
+					}
+					return ""
+				}
+			})
+			s := dial(t, dialer(mx), mx)
+			_, err := s.Send(t.Context(), message())
+			e := asError(t, err)
+			if e.Temporary != tc.temporary || e.Session || e.Stage != bounce.StageMessage || e.Result.Category != tc.category {
+				t.Errorf("error %+v, want temporary %v %s at the end of data", e, tc.temporary, tc.category)
+			}
+			if !s.Usable() || s.Sent() != 0 {
+				t.Errorf("usable %v, sent %d; a refused message keeps the session", s.Usable(), s.Sent())
+			}
+		})
+	}
+}
+
+func TestGreetingRefused(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) { m.greeting = "421 4.7.28 Try again later, too many connections" })
+	_, err := dialer(mx).Dial(t.Context(), "mx.example.com", mx.addr())
+	e := asError(t, err)
+	if !e.Temporary || !e.Session || e.Stage != bounce.StageConnect || e.Result.Category != bounce.CategoryRateLimited {
+		t.Errorf("error %+v, want a temporary session failure classified rate_limited", e)
+	}
+}
+
+func TestStartTLS(t *testing.T) {
+	t.Run("required and not offered", func(t *testing.T) {
+		mx := newFakeMX(t)
+		d := dialer(mx)
+		d.TLS = carrier.TLSRequired
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		if e := asError(t, err); !errors.Is(err, carrier.ErrNoStartTLS) || !e.Session || !e.Temporary {
+			t.Errorf("error %v, want ErrNoStartTLS on the session", err)
+		}
+		if slices.Contains(mx.got(), "MAIL FROM:<bounce@example.org>") {
+			t.Error("the session went on in clear text")
+		}
+	})
+	t.Run("opportunistic and not offered", func(t *testing.T) {
+		mx := newFakeMX(t)
+		s := dial(t, dialer(mx), mx)
+		if s.TLS() != nil || s.OfferedStartTLS() {
+			t.Errorf("TLS %v, offered %v; want clear text", s.TLS(), s.OfferedStartTLS())
+		}
+	})
+	t.Run("required with an untrusted certificate", func(t *testing.T) {
+		cfg, _ := certificate(t, "mx.example.com")
+		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		d := dialer(mx)
+		d.TLS = carrier.TLSRequired
+		d.RootCAs = x509.NewCertPool()
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		var unknown x509.UnknownAuthorityError
+		if !errors.Is(err, carrier.ErrTLSHandshake) || !errors.As(err, &unknown) {
+			t.Errorf("error %v, want ErrTLSHandshake wrapping x509.UnknownAuthorityError", err)
+		}
+	})
+	t.Run("required with another host's certificate", func(t *testing.T) {
+		cfg, roots := certificate(t, "other.example.net")
+		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		d := dialer(mx)
+		d.TLS, d.RootCAs = carrier.TLSRequired, roots
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		var host x509.HostnameError
+		if !errors.Is(err, carrier.ErrTLSHandshake) || !errors.As(err, &host) {
+			t.Errorf("error %v, want ErrTLSHandshake wrapping x509.HostnameError", err)
+		}
+	})
+	t.Run("opportunistic with an untrusted certificate", func(t *testing.T) {
+		cfg, _ := certificate(t, "mx.example.com")
+		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		d := dialer(mx)
+		d.RootCAs = x509.NewCertPool()
+		s := dial(t, d, mx)
+		if s.TLS() == nil || s.Verified() {
+			t.Errorf("TLS %v, verified %v; want TLS without verification", s.TLS(), s.Verified())
+		}
+		if _, err := s.Send(t.Context(), message()); err != nil {
+			t.Errorf("Send: %v", err)
+		}
+	})
+	t.Run("off", func(t *testing.T) {
+		cfg, _ := certificate(t, "mx.example.com")
+		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		d := dialer(mx)
+		d.TLS = carrier.TLSOff
+		s := dial(t, d, mx)
+		if s.TLS() != nil || slices.Contains(mx.got(), "STARTTLS") {
+			t.Error("TLSOff started TLS")
+		}
+	})
+}
+
+func TestHELOFallback(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "EHLO") {
+				return "502 5.5.2 Error: command not recognized"
+			}
+			return ""
+		}
+	})
+	s := dial(t, dialer(mx), mx)
+	if !slices.Contains(mx.got(), "HELO o1.example.org") {
+		t.Errorf("commands %q, want HELO after a refused EHLO", mx.got())
+	}
+	if _, ok := s.Extension("8BITMIME"); ok {
+		t.Error("a HELO session has extensions")
+	}
+	if _, err := s.Send(t.Context(), message()); err != nil {
+		t.Errorf("Send: %v", err)
+	}
+}
+
+func TestMailParameters(t *testing.T) {
+	t.Run("size and 8bit", func(t *testing.T) {
+		mx := newFakeMX(t, func(m *fakeMX) { m.ext = append(m.ext, "SIZE 1000") })
+		s := dial(t, dialer(mx), mx)
+		m := message()
+		m.Raw = []byte("Subject: caf\xc3\xa9\r\n\r\nol\xc3\xa1\r\n")
+		if _, err := s.Send(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		if want := "MAIL FROM:<bounce@example.org> SIZE=24 BODY=8BITMIME"; !slices.Contains(mx.got(), want) {
+			t.Errorf("commands %q, want %q", mx.got(), want)
+		}
+	})
+	t.Run("too large", func(t *testing.T) {
+		mx := newFakeMX(t, func(m *fakeMX) { m.ext = append(m.ext, "SIZE 10") })
+		s := dial(t, dialer(mx), mx)
+		_, err := s.Send(t.Context(), message())
+		e := asError(t, err)
+		if !errors.Is(err, carrier.ErrTooLarge) || e.Temporary || e.Result.Category != bounce.CategoryMessageTooLarge {
+			t.Errorf("error %+v, want a permanent message_too_large", e)
+		}
+		if slices.ContainsFunc(mx.got(), func(l string) bool { return strings.HasPrefix(l, "MAIL") }) {
+			t.Error("MAIL was sent for a message over SIZE")
+		}
+	})
+	t.Run("smtputf8 offered", func(t *testing.T) {
+		mx := newFakeMX(t, func(m *fakeMX) { m.ext = append(m.ext, "SMTPUTF8") })
+		s := dial(t, dialer(mx), mx)
+		m := message()
+		m.To = []string{"josé@example.com"}
+		if _, err := s.Send(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(mx.got(), "MAIL FROM:<bounce@example.org> SMTPUTF8") {
+			t.Errorf("commands %q, want SMTPUTF8 on MAIL", mx.got())
+		}
+	})
+	t.Run("smtputf8 not offered", func(t *testing.T) {
+		mx := newFakeMX(t)
+		s := dial(t, dialer(mx), mx)
+		m := message()
+		m.To = []string{"josé@example.com"}
+		_, err := s.Send(t.Context(), m)
+		if e := asError(t, err); !errors.Is(err, carrier.ErrSMTPUTF8) || e.Temporary {
+			t.Errorf("error %v, want a permanent ErrSMTPUTF8", err)
+		}
+	})
+	t.Run("invalid address", func(t *testing.T) {
+		mx := newFakeMX(t)
+		s := dial(t, dialer(mx), mx)
+		for _, to := range []string{"a@example.com>\r\nRCPT TO:<b@example.com", "a b@example.com", ""} {
+			m := message()
+			m.To = []string{to}
+			if to == "" {
+				m.To = nil
+			}
+			if _, err := s.Send(t.Context(), m); !errors.Is(err, carrier.ErrAddress) {
+				t.Errorf("To %q: error %v, want ErrAddress", to, err)
+			}
+		}
+		if slices.ContainsFunc(mx.got(), func(l string) bool { return strings.HasPrefix(l, "MAIL") }) {
+			t.Error("MAIL was sent for an invalid address")
+		}
+	})
+	t.Run("null reverse path", func(t *testing.T) {
+		mx := newFakeMX(t)
+		s := dial(t, dialer(mx), mx)
+		m := message()
+		m.From = ""
+		if _, err := s.Send(t.Context(), m); err != nil || !slices.Contains(mx.got(), "MAIL FROM:<>") {
+			t.Errorf("Send: %v, commands %q", err, mx.got())
+		}
+	})
+}
+
+func TestBrokenSession(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "hang"
+			}
+			return ""
+		}
+	})
+	s := dial(t, dialer(mx), mx)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := s.Send(ctx, message())
+	e := asError(t, err)
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Send took %v after its context ended", took)
+	}
+	if !e.Temporary || !e.Session || e.Reply.Code != 0 || s.Usable() {
+		t.Errorf("error %+v, usable %v; want a temporary session failure that breaks the session", e, s.Usable())
+	}
+	if _, err := s.Send(t.Context(), message()); !errors.Is(err, carrier.ErrClosed) {
+		t.Errorf("Send on a broken session: %v, want ErrClosed", err)
+	}
+	if err := s.Reset(t.Context()); !errors.Is(err, carrier.ErrClosed) {
+		t.Errorf("Reset on a broken session: %v, want ErrClosed", err)
+	}
+}
+
+func TestConnectRefused(t *testing.T) {
+	mx := newFakeMX(t)
+	d := dialer(mx)
+	_ = mx.ln.Close()
+	_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+	if e := asError(t, err); !e.Temporary || !e.Session || e.Stage != bounce.StageConnect {
+		t.Errorf("error %+v, want a temporary session failure at connect", e)
+	}
+}
+
+func TestCloseSendsQuit(t *testing.T) {
+	mx := newFakeMX(t)
+	s, err := dialer(mx).Dial(t.Context(), "mx.example.com", mx.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for !slices.Contains(mx.got(), "QUIT") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !slices.Contains(mx.got(), "QUIT") || s.Usable() {
+		t.Errorf("commands %q, usable %v; want QUIT and an unusable session", mx.got(), s.Usable())
+	}
+}

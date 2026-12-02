@@ -1,0 +1,56 @@
+# Contributing
+
+The most useful report is a mail server that carrier does not talk to as
+it should. Please include:
+
+- the session trace (`Dialer.Trace`), with addresses and host names
+  rewritten to `example.com` names and without the message;
+- what carrier returned and what you expected, with the source for the
+  expected behavior (an RFC or the receiver's documentation).
+
+## Scope
+
+carrier finds mail hosts and runs SMTP sessions to them. Message
+composition, DKIM signing, suppression and the classification rules
+belong elsewhere (the last to [bounce](https://github.com/afluem/bounce)).
+New public API needs a concrete use case in the pull request.
+
+## Development
+
+Requirements: Go 1.26 or later and [just](https://github.com/casey/just).
+
+```
+just           # list recipes
+just check     # gofmt, go vet, staticcheck, race tests, govulncheck
+just check-ci  # check plus go mod tidy, as CI runs it
+```
+
+Coding agents: see [AGENTS.md](../AGENTS.md).
+
+## Pull requests
+
+- One change per pull request.
+- A title in [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+  form, for example `fix: fall back to HELO after a refused EHLO`.
+- A test that fails without the change.
+- The README or the godoc updated in the same pull request when behavior
+  changes.
+
+## Releases
+
+Releases are automated with [release-please](https://github.com/googleapis/release-please).
+Every push to `main` updates a release pull request that holds the next
+version and its `CHANGELOG.md` section, both computed from the commit
+titles since the last release. The first release is 0.1.0
+(`initial-version` in `release-please-config.json`):
+
+- `feat` raises the minor version, `fix` and `perf` the patch version;
+- before 1.0, a breaking change (`!` after the type, and a
+  `BREAKING CHANGE:` footer saying how to migrate) raises the minor version;
+- `docs`, `build`, `ci`, `chore`, `refactor` and `test` release nothing and
+  stay out of the changelog.
+
+Merging the release pull request tags the version. The tag is the
+release: carrier is a library and ships no binaries.
+
+Until v1.0, a minor version may change the API.
