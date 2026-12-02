@@ -145,10 +145,11 @@ type State string
 
 // States of a path.
 const (
-	// StateNormal: the path may open as many sessions as its ceiling.
+	// StateNormal: the path may use its full ceilings.
 	StateNormal State = "normal"
-	// StateRamping: the path opens fewer sessions than its ceiling and
-	// adds one after each window of clean deliveries.
+	// StateRamping: the path is held below a ceiling, by its controllers
+	// after a signal or by an Override, and climbs back as deliveries stay
+	// clean.
 	StateRamping State = "ramping"
 	// StatePaused: the path opens no session until its pause ends.
 	StatePaused State = "paused"
@@ -168,7 +169,7 @@ const (
 	DeferralRatio       = 0.5
 )
 
-// Transition is a change of a path's state or connection limit.
+// Transition is a change of a path's state, connection limit or rate.
 type Transition struct {
 	At       time.Time
 	Source   netip.Addr
@@ -177,12 +178,19 @@ type Transition struct {
 	// Limit and NewLimit are the connection limit before and after;
 	// Ceiling is the configured maximum.
 	Limit, NewLimit, Ceiling int
-	// Signal is what caused the change; ClassNone for a step of the ramp
-	// or a pause that ended.
+	// Rate and NewRate are the messages a second before and after, 0 for
+	// no limit; RateCeiling is the configured maximum.
+	Rate, NewRate, RateCeiling float64
+	// Signal is the classified failure that caused the change; ClassNone
+	// for a step back up, a pause that ended or an Override.
 	Signal   Signal
 	Enhanced string
 	// Until is when a pause ends.
 	Until time.Time
+	// Actor and Override name who changed the path through which
+	// Override; both are empty for the Engine's own controllers.
+	Actor    string
+	Override string
 }
 
 // PathStatus is the shaping state of one path, for inspection.
@@ -193,16 +201,21 @@ type PathStatus struct {
 	// Limit is the connection limit now; Ceiling the configured maximum;
 	// Open the sessions open, Idle those of them waiting for a message.
 	Limit, Ceiling, Open, Idle int
+	// Rate is the messages a second now, RateCeiling the configured
+	// maximum; 0 is no limit.
+	Rate, RateCeiling float64
 	// Until is when a pause ends.
 	Until time.Time
 	// Last is the signal of the last decrease or pause.
 	Last Signal
+	// Overrides are the overrides in force on the path.
+	Overrides []Override
 }
 
-// controller is the adaptive limit of one path: slow start to the ceiling
-// by one connection per window of clean deliveries (as many as the
-// limit), one fewer on a connection signal or a deferral window, and a
-// pause that restarts at one connection on a throttle signal.
+// controller is the adaptive connection limit of one path: slow start to
+// the ceiling by one connection per window of clean deliveries (as many
+// as the limit), one fewer on a connection signal or a deferral window,
+// and a pause that restarts at one connection on a throttle signal.
 type controller struct {
 	limit    int
 	clean    int
@@ -211,16 +224,6 @@ type controller struct {
 	window   time.Time
 	attempts int
 	deferred int
-}
-
-func (c *controller) state(now time.Time, ceiling int) State {
-	switch {
-	case now.Before(c.until):
-		return StatePaused
-	case c.limit < ceiling:
-		return StateRamping
-	}
-	return StateNormal
 }
 
 // current clamps the limit to ceiling, starting a new path at
@@ -234,10 +237,9 @@ func (c *controller) current(ceiling int) int {
 }
 
 // observe takes the result of one transaction or failed connection and
-// returns the transition it caused, if any.
-func (c *controller) observe(now time.Time, ceiling int, delivered bool, e *Error) (Transition, bool) {
-	limit := c.current(ceiling)
-	from := c.state(now, ceiling)
+// returns its signal.
+func (c *controller) observe(now time.Time, ceiling int, delivered bool, e *Error) Signal {
+	c.current(ceiling)
 	sig := Classify(e)
 	if now.Sub(c.window) >= DeferralWindow {
 		c.window, c.attempts, c.deferred = now, 0, 0
@@ -264,29 +266,5 @@ func (c *controller) observe(now time.Time, ceiling int, delivered bool, e *Erro
 			c.window, c.attempts, c.deferred = now, 0, 0
 		}
 	}
-	to := c.state(now, ceiling)
-	if c.limit == limit && to == from {
-		return Transition{}, false
-	}
-	t := Transition{At: now, From: from, To: to, Limit: limit, NewLimit: c.limit, Ceiling: ceiling}
-	if c.limit < limit || to == StatePaused {
-		t.Signal = sig
-		if e != nil {
-			t.Enhanced = e.Reply.Enhanced
-		}
-	}
-	if to == StatePaused {
-		t.Until = c.until
-	}
-	return t, true
-}
-
-// expire ends a pause that is over and returns its transition.
-func (c *controller) expire(now time.Time, ceiling int) (Transition, bool) {
-	if c.until.IsZero() || now.Before(c.until) {
-		return Transition{}, false
-	}
-	limit := c.current(ceiling)
-	c.until = time.Time{}
-	return Transition{At: now, From: StatePaused, To: c.state(now, ceiling), Limit: limit, NewLimit: limit, Ceiling: ceiling}, true
+	return sig
 }

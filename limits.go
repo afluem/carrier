@@ -1,0 +1,245 @@
+package carrier
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"time"
+)
+
+// Rate shaping defaults.
+const (
+	// RateCut is what a throttle signal multiplies a path's rate by.
+	RateCut = 0.5
+	// RateStep is what a clean RampInterval multiplies a cut rate by, up
+	// to the path's ceiling.
+	RateStep = 1.25
+	// RampInterval is the clean interval between two steps of the rate.
+	RampInterval = 5 * time.Minute
+	// MinRate is the floor of a cut rate: one message a minute.
+	MinRate = 1.0 / 60
+	// RateWait is the longest an item waits for its path's rate; past it
+	// the item is deferred with ErrRateLimited and Outcome.NotBefore.
+	RateWait = time.Second
+	// MaxOverride is the longest an Override lasts.
+	MaxOverride = 24 * time.Hour
+)
+
+// ErrRateLimited: the path's rate has no room for the item now;
+// Outcome.NotBefore says when it has.
+var ErrRateLimited = errors.New("carrier: the path's rate is exhausted")
+
+// rateCtl is the adaptive message rate of one path under its ceiling, and
+// its GCRA state: a burst of one second of messages, then one message
+// per 1/rate.
+type rateCtl struct {
+	rate float64
+	step time.Time
+	tat  time.Time
+}
+
+// current ramps a cut rate by RateStep per clean RampInterval and returns
+// it, with the rate before; 0 means no limit.
+func (r *rateCtl) current(now time.Time, ceiling float64) (before, after float64) {
+	if ceiling <= 0 {
+		return 0, 0
+	}
+	if r.rate == 0 || r.rate > ceiling {
+		r.rate, r.step = ceiling, now
+	}
+	before = r.rate
+	for r.rate < ceiling && now.Sub(r.step) >= RampInterval {
+		r.rate = min(ceiling, r.rate*RateStep)
+		r.step = r.step.Add(RampInterval)
+	}
+	if r.rate >= ceiling {
+		r.step = now
+	}
+	return before, r.rate
+}
+
+// cut lowers the rate by RateCut and starts the next clean interval at
+// from, the end of the pause that came with the cut.
+func (r *rateCtl) cut(now, from time.Time, ceiling float64) (before, after float64) {
+	before, _ = r.current(now, ceiling)
+	if ceiling <= 0 {
+		return 0, 0
+	}
+	r.rate = max(MinRate, r.rate*RateCut)
+	r.step = from
+	return before, r.rate
+}
+
+// take spends one message of rate at now, or returns how long until one
+// is free without spending it.
+func take(tat *time.Time, now time.Time, rate float64) time.Duration {
+	if rate <= 0 {
+		return 0
+	}
+	interval := time.Duration(float64(time.Second) / rate)
+	tolerance := time.Duration(float64(interval) * (max(1, rate) - 1))
+	if tat.Before(now) {
+		*tat = now
+	}
+	if at := tat.Add(-tolerance); now.Before(at) {
+		return at.Sub(now)
+	}
+	*tat = tat.Add(interval)
+	return 0
+}
+
+// Override lowers a path's limits, or pauses it, until it expires. It
+// never raises a limit above what the Engine's ceilings and controller
+// allow.
+type Override struct {
+	// ID is set by Engine.Override.
+	ID       string
+	Source   netip.Addr
+	Provider string
+	// Connections, when above 0, caps the path's sessions.
+	Connections int
+	// Rate, when above 0, caps the path's messages a second.
+	Rate float64
+	// Pause stops the path.
+	Pause bool
+	// Reason says why, and Actor who asked: an operator, an agent, an API
+	// key.
+	Reason string
+	Actor  string
+	// Until is when the override ends, at most MaxOverride from now.
+	Until time.Time
+}
+
+// Override applies o to its path and returns it with its ID. It refuses
+// an override without a reason, without an effect, or that does not end
+// within MaxOverride.
+func (e *Engine) Override(o Override) (Override, error) {
+	now := e.now()
+	switch {
+	case o.Reason == "":
+		return Override{}, errors.New("carrier: an override needs a reason")
+	case !o.Pause && o.Connections <= 0 && o.Rate <= 0:
+		return Override{}, errors.New("carrier: an override needs a pause, a connection limit or a rate")
+	case o.Connections < 0 || o.Rate < 0:
+		return Override{}, errors.New("carrier: an override's limits cannot be negative")
+	case !o.Until.After(now) || o.Until.Sub(now) > MaxOverride:
+		return Override{}, fmt.Errorf("carrier: an override must end within %s", MaxOverride)
+	}
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
+	o.ID = hex.EncodeToString(id)
+	key := poolKey{source: o.Source, provider: o.Provider}
+	e.change(key, func(p *pool) { p.overrides = append(p.overrides, o) }, o.Actor, o.ID)
+	return o, nil
+}
+
+// CancelOverride ends the override with id before it expires.
+func (e *Engine) CancelOverride(id string) error {
+	e.mu.Lock()
+	var key poolKey
+	var actor string
+	found := false
+	for k, p := range e.pools {
+		for _, o := range p.overrides {
+			if o.ID == id {
+				key, actor, found = k, o.Actor, true
+			}
+		}
+	}
+	e.mu.Unlock()
+	if !found {
+		return fmt.Errorf("carrier: no override %q", id)
+	}
+	e.change(key, func(p *pool) {
+		p.overrides = slices.DeleteFunc(p.overrides, func(o Override) bool { return o.ID == id })
+	}, actor, id)
+	return nil
+}
+
+// Overrides returns the overrides in force.
+func (e *Engine) Overrides() []Override {
+	now := e.now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []Override
+	for _, p := range e.pools {
+		for _, o := range p.overrides {
+			if o.Until.After(now) {
+				out = append(out, o)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Override) int { return a.Until.Compare(b.Until) })
+	return out
+}
+
+// change applies fn to the pool of key and emits the transition it made,
+// if any, as actor's through override id.
+func (e *Engine) change(key poolKey, fn func(*pool), actor, id string) {
+	now := e.now()
+	e.mu.Lock()
+	p := e.pool(key)
+	_, before, changedBefore := e.refresh(p, key, now)
+	fn(p)
+	_, t, changed := e.refresh(p, key, now)
+	close(p.wake)
+	p.wake = make(chan struct{})
+	e.mu.Unlock()
+	e.emitIf(key, before, changedBefore)
+	t.Actor, t.Override = actor, id
+	e.emitIf(key, t, changed)
+}
+
+// limits is what a path may do at one moment.
+type limits struct {
+	state   State
+	conns   int
+	ceiling int
+	rate    float64
+	ceilRat float64
+	until   time.Time
+}
+
+func (l limits) transition(to limits, now time.Time) (Transition, bool) {
+	if l.state == to.state && l.conns == to.conns && l.rate == to.rate {
+		return Transition{}, false
+	}
+	return Transition{
+		At: now, From: l.state, To: to.state, Limit: l.conns, NewLimit: to.conns, Ceiling: to.ceiling,
+		Rate: l.rate, NewRate: to.rate, RateCeiling: to.ceilRat, Until: to.until,
+	}, true
+}
+
+// limits combines the path's controllers with its overrides, dropping the
+// overrides that ended.
+func (p *pool) limits(now time.Time, ceiling int, rateCeiling float64) limits {
+	p.overrides = slices.DeleteFunc(p.overrides, func(o Override) bool { return !o.Until.After(now) })
+	l := limits{conns: p.ctl.current(ceiling), ceiling: ceiling, ceilRat: rateCeiling}
+	_, l.rate = p.rate.current(now, rateCeiling)
+	if now.Before(p.ctl.until) {
+		l.until = p.ctl.until
+	}
+	for _, o := range p.overrides {
+		if o.Connections > 0 {
+			l.conns = min(l.conns, o.Connections)
+		}
+		if o.Rate > 0 && (l.rate == 0 || o.Rate < l.rate) {
+			l.rate = o.Rate
+		}
+		if o.Pause && o.Until.After(l.until) {
+			l.until = o.Until
+		}
+	}
+	switch {
+	case !l.until.IsZero():
+		l.state = StatePaused
+	case l.conns < ceiling || (rateCeiling > 0 && l.rate < rateCeiling):
+		l.state = StateRamping
+	default:
+		l.state = StateNormal
+	}
+	return l
+}

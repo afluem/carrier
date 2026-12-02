@@ -1,0 +1,229 @@
+package carrier_test
+
+import (
+	"errors"
+	"math"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/afluem/carrier"
+)
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+func TestRateDefersPastTheWait(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Rate = func(netip.Addr, string) float64 { return 0.1 }
+	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+		t.Fatalf("first item: %+v", out)
+	}
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if !errors.Is(out.Err, carrier.ErrRateLimited) || !out.NotBefore.Equal(clk.Now().Add(10*time.Second)) || len(out.Sessions) != 0 {
+		t.Fatalf("second item: %+v, want ErrRateLimited until 10s later without a session", out)
+	}
+	clk.Add(10 * time.Second)
+	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+		t.Errorf("item after the interval: %+v", out)
+	}
+}
+
+func TestRateWaitsWithinTheWait(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Rate = func(netip.Addr, string) float64 { return 20 }
+	start := time.Now()
+	for i := range 25 {
+		if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+			t.Fatalf("item %d: %+v", i, out)
+		}
+	}
+	if took := time.Since(start); took < 200*time.Millisecond {
+		t.Errorf("25 items at 20/s with a burst of 20 took %v, want at least 200ms", took)
+	}
+}
+
+func TestThrottleCutsRateAndRamps(t *testing.T) {
+	var mu sync.Mutex
+	throttle := true
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			mu.Lock()
+			defer mu.Unlock()
+			if throttle && strings.HasPrefix(line, "RCPT") {
+				throttle = false
+				return "421 4.7.28 unusual rate from your IP address"
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Rate = func(netip.Addr, string) float64 { return 10 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.State != carrier.StatePaused || !near(p.Rate, 5) || !near(p.RateCeiling, 10) {
+		t.Fatalf("path %+v, want paused at half the rate", p)
+	}
+	last := rec.all()[len(rec.all())-1]
+	if !near(last.Rate, 10) || !near(last.NewRate, 5) || last.Signal.Rule != "gmail-rate" {
+		t.Errorf("transition %+v, want the rate cut from 10 to 5 by gmail-rate", last)
+	}
+	clk.Add(10 * time.Minute)
+	if p := path(t, e); p.State != carrier.StateRamping || !near(p.Rate, 5) {
+		t.Errorf("path %+v at the end of the pause, want ramping at 5", p)
+	}
+	for _, want := range []float64{6.25, 7.8125, 9.765625, 10} {
+		clk.Add(carrier.RampInterval)
+		if p := path(t, e); !near(p.Rate, want) {
+			t.Errorf("rate %v, want %v", p.Rate, want)
+		}
+	}
+}
+
+func TestRateFloor(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Rate = func(netip.Addr, string) float64 { return 0.02 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); !near(p.Rate, carrier.MinRate) {
+		t.Errorf("rate %v, want the floor %v", p.Rate, carrier.MinRate)
+	}
+}
+
+func TestOverrideRefused(t *testing.T) {
+	e := engine(newFakeMX(t), &memQueue{})
+	now := time.Now()
+	for _, o := range []carrier.Override{
+		{Pause: true, Until: now.Add(time.Hour)},
+		{Reason: "noise", Until: now.Add(time.Hour)},
+		{Reason: "noise", Connections: -1, Rate: 1, Until: now.Add(time.Hour)},
+		{Reason: "noise", Pause: true, Until: now.Add(-time.Minute)},
+		{Reason: "noise", Pause: true, Until: now.Add(carrier.MaxOverride + time.Minute)},
+	} {
+		if _, err := e.Override(o); err == nil {
+			t.Errorf("Override(%+v) succeeded", o)
+		}
+	}
+	if err := e.CancelOverride("missing"); err == nil {
+		t.Error("CancelOverride of an unknown id succeeded")
+	}
+}
+
+func TestOverridePausesUntilCancelled(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	o, err := e.Override(carrier.Override{Provider: "example.com", Pause: true, Reason: "complaints spike", Actor: "agent:triage", Until: clk.Now().Add(time.Hour)})
+	if err != nil || o.ID == "" {
+		t.Fatalf("Override = %+v, %v", o, err)
+	}
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(o.Until) || mx.connections() != 0 {
+		t.Fatalf("outcome %+v, want ErrPaused until the override ends without a connection", out)
+	}
+	if got := e.Overrides(); len(got) != 1 || got[0].ID != o.ID {
+		t.Errorf("Overrides = %+v", got)
+	}
+	if err := e.CancelOverride(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+		t.Errorf("outcome after cancel: %+v", out)
+	}
+	tr := rec.all()
+	if len(tr) < 2 || tr[0].To != carrier.StatePaused || tr[0].Actor != "agent:triage" || tr[0].Override != o.ID || tr[1].From != carrier.StatePaused || tr[1].Override != o.ID {
+		t.Errorf("transitions %+v, want the pause and its cancel by the agent's override", tr)
+	}
+}
+
+func TestOverrideCapsAndExpires(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Rate = func(netip.Addr, string) float64 { return 50 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	o, err := e.Override(carrier.Override{Provider: "example.com", Connections: 1, Rate: 2, Reason: "warm-up", Actor: "operator", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := path(t, e)
+	if p.Limit != 1 || !near(p.Rate, 2) || p.State != carrier.StateRamping || len(p.Overrides) != 1 {
+		t.Fatalf("path %+v, want the override's limits", p)
+	}
+	if _, err := e.Override(carrier.Override{Provider: "example.com", Connections: 99, Rate: 99, Reason: "wider", Until: clk.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); p.Limit != 1 || !near(p.Rate, 2) {
+		t.Errorf("limit %d, rate %v; want an override never to raise a limit", p.Limit, p.Rate)
+	}
+	clk.Add(time.Hour)
+	if p := path(t, e); p.Limit != carrier.InitialConnections || !near(p.Rate, 50) || len(p.Overrides) != 0 || len(e.Overrides()) != 0 {
+		t.Errorf("path %+v after the overrides ended, want the controller's limits", p)
+	}
+	tr := rec.all()
+	if first := tr[0]; first.Override != o.ID || first.NewLimit != 1 || !near(first.NewRate, 2) {
+		t.Errorf("transition %+v, want the override's caps", first)
+	}
+	if last := tr[len(tr)-1]; last.Actor != "" || last.NewLimit != carrier.InitialConnections {
+		t.Errorf("transition %+v, want the expiry back to the controller", last)
+	}
+}
+
+func TestRateBurst(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Rate = func(netip.Addr, string) float64 { return 20 }
+	start := time.Now()
+	for range 20 {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("a burst of 20 at 20/s took %v, want no wait", took)
+	}
+}
+
+func TestRateCeilingLowered(t *testing.T) {
+	mx := newFakeMX(t)
+	var mu sync.Mutex
+	ceiling := 10.0
+	e := engine(mx, &memQueue{})
+	e.Rate = func(netip.Addr, string) float64 { mu.Lock(); defer mu.Unlock(); return ceiling }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	mu.Lock()
+	ceiling = 4
+	mu.Unlock()
+	if p := path(t, e); !near(p.Rate, 4) || p.State != carrier.StateNormal {
+		t.Errorf("path %+v, want the rate at the lowered ceiling", p)
+	}
+}
+
+func TestRateOverrideOnlyIsRamping(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Rate = func(netip.Addr, string) float64 { return 50 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if _, err := e.Override(carrier.Override{Provider: "example.com", Rate: 1, Reason: "slow", Until: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); p.Limit != p.Ceiling || p.State != carrier.StateRamping {
+		t.Errorf("path %+v, want ramping when only the rate is held below its ceiling", p)
+	}
+}

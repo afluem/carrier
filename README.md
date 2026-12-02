@@ -113,18 +113,34 @@ A path starts at `InitialConnections` (5, as Postfix) under its ceiling
 (`Connections`) and adds one connection after as many clean deliveries as
 its limit. A paused path opens no session; its items come back deferred
 with `ErrPaused` and `Outcome.NotBefore`, the end of the pause, so the
-queue does not stack its own backoff on top. `Engine.Paths` returns each
-path's state, limit, ceiling, open and idle sessions, pause end and last
-signal; `OnTransition` receives each change, for events and reports.
+queue does not stack its own backoff on top. A path can also have a message rate (`Engine.Rate`, messages a second,
+none by default): a GCRA bucket with a burst of one second. An item waits
+for it up to `RateWait` (1s), else comes back deferred with
+`ErrRateLimited` and `NotBefore`. A throttle signal halves the rate
+(`RateCut`, floor `MinRate`, one a minute), and each clean `RampInterval`
+(5 minutes) after the pause raises it by `RateStep` (x1.25) back to the
+ceiling. The cut and step factors are starting values to calibrate; no
+receiver documents them.
+
+`Engine.Override` lowers a path's connections or rate, or pauses it,
+with a required reason and actor, until a time at most `MaxOverride`
+(24 hours) away; it never raises a limit. `CancelOverride` ends one,
+`Overrides` lists them. These are the writes an operator or an agent
+makes.
+
+`Engine.Paths` returns each path's state, connection limit and ceiling,
+rate and rate ceiling, open and idle sessions, pause end, last signal and
+overrides. `OnTransition` receives each change with the limits before and
+after, the signal, and the actor and override behind it, for events and
+reports.
 The limits live in the Engine's process: two Engines sending from the same
 address each apply their own. Scheduling of deferred items, retries and
 expiry belong to the `Queue`.
 
 ## Status
 
-Before 1.0. Planned next: a rate limit per path, pauses shared across
-nodes for replies that name the sending domain, a provider table that
-groups MX hosts, a PostgreSQL `Queue`, MTA-STS and DANE policies, and TLS
+Before 1.0. Planned next: a provider table that groups MX hosts, pauses
+shared across nodes for replies that name the sending domain, a PostgreSQL `Queue`, MTA-STS and DANE policies, and TLS
 reporting counters.
 
 ## License

@@ -20,13 +20,20 @@ Instructions for coding agents working on this repository.
   session pool: one `pool` per (`Source.Addr`, provider) with its open
   count and idle sessions, keyed again by host and address; `acquire`
   waits on the pool's `wake` channel, which `release` and `observe`
-  close. Each pool holds the path's `controller`; `Paths` and
-  `OnTransition` expose it.
+  close. Each pool holds the path's `controller`, `rateCtl` and
+  overrides; `refresh` combines them into `limits` and reports the
+  difference from the last `limits` seen as a `Transition`, so every
+  change (a signal, a ramp step, a pause or override that ended) is
+  emitted once. `admit` takes the item's rate token before any DNS
+  lookup. `Paths` and `OnTransition` expose the state.
 - `shaping.go`: `Classify` and the ordered `shapingRules` (enhanced
   codes, then tokens), `Signal`, `Class`, `Scope`, `State`,
   `Transition`, `PathStatus`, and `controller`, the adaptive limit of one
   path (slow start, one fewer on a connection signal or a deferral
   window, pause then one connection on a throttle signal).
+- `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
+  `Engine.Override`, `CancelOverride`, `Overrides`, and `limits`, what a
+  path may do at one moment.
 - `fakemx_test.go`: `fakeMX`, a scripted SMTP server on 127.0.0.1 whose
   `reply` hook answers any command line (or `.` for the end of data) and
   can `hang`, `drop` (close after each message) and `breakTLS`; it
@@ -59,8 +66,12 @@ Instructions for coding agents working on this repository.
 - Every shaping rule carries its source: a receiver's documentation URL,
   `practice` or `proposal`. A rule matches codes and provider tokens, never
   free reply text alone, except the generic "too many connections".
-- Automation only lowers a path below its ceiling (`Connections`), never
-  above it.
+- Automation and overrides only lower a path below its ceilings
+  (`Connections`, `Rate`), never above them. An override needs a reason
+  and ends within `MaxOverride`.
+- Tests on the fake `clock` must not wait for a rate: `admit` sleeps in
+  real time while the fake clock stands still. Use a rate whose interval
+  exceeds `RateWait`, or the real clock.
 - Engine limits are per process; anything shared between processes
   belongs to the `Queue` or the caller.
 - Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)

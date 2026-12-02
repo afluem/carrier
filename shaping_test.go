@@ -131,8 +131,8 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 	if out.Status != carrier.StatusDeferred || !out.NotBefore.Equal(clk.Now().Add(10*time.Minute)) {
 		t.Fatalf("outcome %+v, want a deferral until the pause ends", out)
 	}
-	if p := path(t, e); p.State != carrier.StatePaused || p.Limit != 1 || p.Last.Rule != "gmail-rate" {
-		t.Errorf("path %+v, want paused at one connection by gmail-rate", p)
+	if p := path(t, e); p.State != carrier.StatePaused || p.Limit != 1 || p.Last.Rule != "gmail-rate" || p.Open != 0 {
+		t.Errorf("path %+v, want paused at one connection by gmail-rate with no session kept open", p)
 	}
 
 	conns := mx.connections()
@@ -326,5 +326,21 @@ func TestPausedPathStopsWaiters(t *testing.T) {
 	}
 	if mx.count("RCPT") != 1 {
 		t.Errorf("RCPT sent %d times, want 1: the pause stops the waiting items and the next host", mx.count("RCPT"))
+	}
+}
+
+func TestPauseClosesOpenSession(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "451 4.7.28 unusual rate from your IP address"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 || mx.count("QUIT") != 1 {
+		t.Errorf("path %+v, QUIT %d; want the session closed when the path pauses", p, mx.count("QUIT"))
 	}
 }

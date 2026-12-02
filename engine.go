@@ -140,8 +140,13 @@ type Engine struct {
 	// Connections is the ceiling of sessions open at once from source to
 	// provider; nil, or a result below 1, means DefaultConnections.
 	Connections func(source netip.Addr, provider string) int
-	// OnTransition, when set, receives each change of a path's state or
-	// limit, outside the Engine's lock.
+	// Rate is the ceiling of messages a second from source to provider;
+	// nil, or a result of 0, means no limit. A throttle signal cuts the
+	// path's rate by RateCut and each clean RampInterval after its pause
+	// raises it by RateStep, back to the ceiling.
+	Rate func(source netip.Addr, provider string) float64
+	// OnTransition, when set, receives each change of a path's state,
+	// connection limit or rate, outside the Engine's lock.
 	OnTransition func(Transition)
 	// MessagesPerSession is the most transactions one session carries.
 	MessagesPerSession int
@@ -165,10 +170,14 @@ type poolKey struct {
 }
 
 type pool struct {
-	open int
-	idle []*conn
-	wake chan struct{}
-	ctl  controller
+	open      int
+	idle      []*conn
+	wake      chan struct{}
+	ctl       controller
+	rate      rateCtl
+	overrides []Override
+	seen      limits
+	seenSet   bool
 }
 
 type conn struct {
@@ -265,9 +274,8 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 	}
 	out := Outcome{Source: src}
 	key := poolKey{source: src.Addr, provider: e.provider(item.Domain)}
-	if until, ok := e.paused(key); ok {
-		out.Status, out.NotBefore = StatusDeferred, until
-		out.Err = pausedError(until)
+	if at, err := e.admit(ctx, key); err != nil {
+		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
 		return out
 	}
 	hosts, err := MailHosts(ctx, e.Resolver, item.Domain)
@@ -402,21 +410,19 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 
 // acquire returns an idle session to addr of host, or nil with a slot to
 // open one. A full pool closes an idle session to another address, else
-// waits until a session is released.
+// waits until a session is released. A paused path returns ErrPaused.
 func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh bool) (*conn, error) {
-	ceiling := e.ceiling(key)
 	for {
 		var stale []*conn
 		e.mu.Lock()
 		p := e.pool(key)
 		now := e.now()
-		if now.Before(p.ctl.until) {
-			until := p.ctl.until
+		l, t, changed := e.refresh(p, key, now)
+		if l.state == StatePaused {
 			e.mu.Unlock()
-			return nil, pausedError(until)
+			e.emitIf(key, t, changed)
+			return nil, pausedError(l.until)
 		}
-		t, ended := p.ctl.expire(now, ceiling)
-		limit := p.ctl.current(ceiling)
 		kept := p.idle[:0]
 		for _, c := range p.idle {
 			if now.Sub(c.used) >= e.idleTimeout() {
@@ -438,7 +444,7 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		}
 		switch {
 		case got != nil:
-		case p.open < limit:
+		case p.open < l.conns:
 			p.open++
 			slot = true
 		case len(p.idle) > 0:
@@ -448,9 +454,7 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		}
 		wake := p.wake
 		e.mu.Unlock()
-		if ended {
-			e.emit(key, t)
-		}
+		e.emitIf(key, t, changed)
 		for _, c := range stale {
 			_ = c.s.Close()
 		}
@@ -465,16 +469,50 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 	}
 }
 
-// release gives a session back: kept idle when keep holds and it has
-// messages left, else closed. A nil c gives back the slot of a failed
-// connection.
+// admit waits for room in the path's rate, up to RateWait. A paused path
+// returns ErrPaused, a rate with no room within RateWait ErrRateLimited,
+// both with the time worth trying again.
+func (e *Engine) admit(ctx context.Context, key poolKey) (time.Time, error) {
+	for {
+		e.mu.Lock()
+		p := e.pool(key)
+		now := e.now()
+		l, t, changed := e.refresh(p, key, now)
+		var wait time.Duration
+		if l.state != StatePaused {
+			wait = take(&p.rate.tat, now, l.rate)
+		}
+		e.mu.Unlock()
+		e.emitIf(key, t, changed)
+		switch {
+		case l.state == StatePaused:
+			return l.until, pausedError(l.until)
+		case wait == 0:
+			return time.Time{}, nil
+		case wait > RateWait:
+			return now.Add(wait), &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w for %s", ErrRateLimited, wait.Round(time.Millisecond))}
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return time.Time{}, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ctx.Err()}
+		}
+	}
+}
+
+// release gives a session back: kept idle when keep holds, it has
+// messages left and the path's limit has room for it, else closed. A nil
+// c gives back the slot of a failed connection.
 func (e *Engine) release(key poolKey, c *conn, keep bool) {
-	ceiling := e.ceiling(key)
 	e.mu.Lock()
 	p := e.pool(key)
-	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession() && p.open <= p.ctl.current(ceiling) && !e.now().Before(p.ctl.until))
+	now := e.now()
+	l, t, changed := e.refresh(p, key, now)
+	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession() && p.open <= l.conns && l.state != StatePaused)
 	if c != nil && !closing {
-		c.used = e.now()
+		c.used = now
 		p.idle = append(p.idle, c)
 	} else {
 		p.open--
@@ -482,6 +520,7 @@ func (e *Engine) release(key poolKey, c *conn, keep bool) {
 	close(p.wake)
 	p.wake = make(chan struct{})
 	e.mu.Unlock()
+	e.emitIf(key, t, changed)
 	if closing {
 		_ = c.s.Close()
 	}
@@ -496,35 +535,61 @@ func (e *Engine) ceiling(key poolKey) int {
 	return DefaultConnections
 }
 
+func (e *Engine) rateCeiling(key poolKey) float64 {
+	if e.Rate != nil {
+		return max(0, e.Rate(key.source, key.provider))
+	}
+	return 0
+}
+
+// refresh computes the limits of p, held under e.mu, and the transition
+// from the limits it last reported, if they changed.
+func (e *Engine) refresh(p *pool, key poolKey, now time.Time) (limits, Transition, bool) {
+	l := p.limits(now, e.ceiling(key), e.rateCeiling(key))
+	t, changed := p.seen.transition(l, now)
+	changed = changed && p.seenSet
+	p.seen, p.seenSet = l, true
+	return l, t, changed
+}
+
 // observe feeds the result of a transaction or a failed connection to the
-// path's controller and wakes the sessions waiting for it.
+// path's controllers and wakes the sessions waiting for it.
 func (e *Engine) observe(key poolKey, delivered bool, err *Error) {
-	ceiling := e.ceiling(key)
 	e.mu.Lock()
 	p := e.pool(key)
-	t, changed := p.ctl.observe(e.now(), ceiling, delivered, err)
+	now := e.now()
+	_, before, changedBefore := e.refresh(p, key, now)
+	sig := p.ctl.observe(now, e.ceiling(key), delivered, err)
+	if sig.Class == ClassThrottle {
+		p.rate.cut(now, p.ctl.until, e.rateCeiling(key))
+	}
+	l, t, changed := e.refresh(p, key, now)
+	if changed && (t.NewLimit < t.Limit || l.state == StatePaused) {
+		t.Signal = sig
+		if err != nil {
+			t.Enhanced = err.Reply.Enhanced
+		}
+	}
 	if changed {
 		close(p.wake)
 		p.wake = make(chan struct{})
 	}
 	e.mu.Unlock()
-	if changed {
-		e.emit(key, t)
-	}
+	e.emitIf(key, before, changedBefore)
+	e.emitIf(key, t, changed)
 }
 
+// paused reports the end of the path's pause, if it is paused.
 func (e *Engine) paused(key poolKey) (time.Time, bool) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	p, ok := e.pools[key]
-	if !ok || !e.now().Before(p.ctl.until) {
-		return time.Time{}, false
-	}
-	return p.ctl.until, true
+	l, t, changed := e.refresh(e.pool(key), key, e.now())
+	e.mu.Unlock()
+	e.emitIf(key, t, changed)
+	return l.until, l.state == StatePaused
 }
 
-func (e *Engine) emit(key poolKey, t Transition) {
-	if e.OnTransition == nil {
+func (e *Engine) emitIf(key poolKey, t Transition, changed bool) {
+	if !changed || e.OnTransition == nil {
 		return
 	}
 	t.Source, t.Provider = key.source, key.provider
@@ -547,19 +612,18 @@ func (e *Engine) Paths() []PathStatus {
 		return strings.Compare(a.provider, b.provider)
 	})
 	out := make([]PathStatus, 0, len(keys))
-	now := e.now()
 	for _, k := range keys {
-		ceiling := e.ceiling(k)
 		e.mu.Lock()
 		p := e.pools[k]
+		l, t, changed := e.refresh(p, k, e.now())
 		st := PathStatus{
-			Source: k.source, Provider: k.provider, State: p.ctl.state(now, ceiling),
-			Limit: p.ctl.current(ceiling), Ceiling: ceiling, Open: p.open, Idle: len(p.idle), Last: p.ctl.last,
-		}
-		if st.State == StatePaused {
-			st.Until = p.ctl.until
+			Source: k.source, Provider: k.provider, State: l.state,
+			Limit: l.conns, Ceiling: l.ceiling, Rate: l.rate, RateCeiling: l.ceilRat,
+			Open: p.open, Idle: len(p.idle), Until: l.until, Last: p.ctl.last,
+			Overrides: slices.Clone(p.overrides),
 		}
 		e.mu.Unlock()
+		e.emitIf(k, t, changed)
 		out = append(out, st)
 	}
 	return out
