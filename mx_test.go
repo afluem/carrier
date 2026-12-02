@@ -39,12 +39,17 @@ func (r resolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) {
 	return out, nil
 }
 
-func (r resolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+func (r resolver) LookupNetIP(_ context.Context, network, host string) ([]netip.Addr, error) {
 	if r.ipErr != nil {
 		return nil, r.ipErr
 	}
-	addrs, ok := r.ip[host]
-	if !ok {
+	var addrs []netip.Addr
+	for _, a := range r.ip[host] {
+		if network == "ip" || (network == "ip4") == a.Is4() {
+			addrs = append(addrs, a)
+		}
+	}
+	if len(addrs) == 0 {
 		return nil, notFound(host)
 	}
 	return addrs, nil

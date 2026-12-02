@@ -28,11 +28,17 @@ type fakeMX struct {
 	ext      []string
 	tls      *tls.Config
 	reply    func(line string) string
+	// breakTLS answers STARTTLS and then closes the connection; drop
+	// closes it after each accepted message.
+	breakTLS bool
+	drop     bool
 
 	mu       sync.Mutex
 	lines    []string
 	messages []string
 	conns    int
+	active   int
+	peak     int
 }
 
 func newFakeMX(t *testing.T, opts ...func(*fakeMX)) *fakeMX {
@@ -88,8 +94,33 @@ func (m *fakeMX) serve() {
 	}
 }
 
+func (m *fakeMX) maxActive() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.peak
+}
+
+func (m *fakeMX) count(verb string) int {
+	n := 0
+	for _, l := range m.got() {
+		if strings.HasPrefix(l, verb) {
+			n++
+		}
+	}
+	return n
+}
+
 func (m *fakeMX) session(c net.Conn) {
-	defer func() { _ = c.Close() }()
+	m.mu.Lock()
+	m.active++
+	m.peak = max(m.peak, m.active)
+	m.mu.Unlock()
+	defer func() {
+		_ = c.Close()
+		m.mu.Lock()
+		m.active--
+		m.mu.Unlock()
+	}()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	text := textproto.NewConn(c)
 	say := func(s string) bool {
@@ -138,6 +169,9 @@ func (m *fakeMX) session(c net.Conn) {
 			say("250 2.0.0 Ok")
 		case "STARTTLS":
 			say("220 2.0.0 Ready to start TLS")
+			if m.breakTLS {
+				return
+			}
 			tc := tls.Server(c, m.tls)
 			if tc.Handshake() != nil {
 				return
@@ -161,6 +195,9 @@ func (m *fakeMX) session(c net.Conn) {
 				}
 			}
 			say("250 2.0.0 Ok: queued as Q" + strconv.Itoa(n))
+			if m.drop {
+				return
+			}
 		case "QUIT":
 			say("221 2.0.0 Bye")
 			return

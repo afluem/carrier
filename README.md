@@ -5,7 +5,9 @@
 The delivery engine of a mail transfer agent, as a Go library.
 
 carrier finds the hosts that receive mail for a domain and hands messages
-to them over SMTP sessions that carry one message after another. Every
+to them over SMTP sessions that carry one message after another, with at
+most a set number of sessions open per sending address and mailbox
+provider. Every
 failure comes back with its stage, the server's reply and that reply
 classified by [bounce](https://github.com/afluem/bounce), so the caller
 can decide between retrying, trying another host and returning the
@@ -57,15 +59,49 @@ What a session does:
 - A trace of every line (`Dialer.Trace`), with the body shown as its
   size.
 
-carrier keeps no queue. Scheduling, retries, limits per sending address
-and destination, and the record of each attempt belong to the caller.
+## Engine
+
+`Engine` drives a `Queue` the caller implements: `Claim` hands out due
+items, `Record` stores each `Outcome` (delivered, bounced or deferred,
+with every session's trace).
+
+```go
+e := &carrier.Engine{
+	Queue:    q,
+	Resolver: net.DefaultResolver,
+	Dialer:   carrier.Dialer{HELO: "mail.example.org"},
+	Route: func(ctx context.Context, it carrier.Item) (carrier.Source, error) {
+		return carrier.Source{Addr: public, Local: private, HELO: "o1.mail.example.org"}, nil
+	},
+	Provider:    mailboxOf, // "gmail" for gmail.com and googlemail.com
+	Connections: func(netip.Addr, string) int { return 10 },
+}
+err := e.Run(ctx)
+```
+
+- Each item goes to the mail hosts of its domain by preference, each
+  address in turn, from the addresses of its `Source`'s family; a failed
+  session tries the next address, and a reply to the message decides.
+- Sessions stay open between messages to the same host and address from
+  the same `Source.Addr`, up to `MessagesPerSession` (10) each and
+  `IdleTimeout` (30s) between them. A refused message (at DATA or after
+  it) closes its session; a reused session that the server dropped is
+  replaced once.
+- At most `Connections` (5) sessions are open per `Source.Addr` and
+  provider; a full pool closes an idle session to another host before
+  opening one.
+- With `TLSOpportunistic`, a failed handshake is tried once more on the
+  same address in clear text.
+
+The limits live in the Engine's process: two Engines sending from the same
+address each apply their own. Scheduling of deferred items, retries and
+expiry belong to the `Queue`.
 
 ## Status
 
-Before 1.0. Planned next: a queue interface with a PostgreSQL
-implementation, an engine with limits and backoff per sending address and
-mailbox provider over reused sessions, MTA-STS and DANE policies, and TLS
-reporting counters.
+Before 1.0. Planned next: backoff per sending address and provider on
+rate-limit replies, a PostgreSQL `Queue`, MTA-STS and DANE policies, and
+TLS reporting counters.
 
 ## License
 

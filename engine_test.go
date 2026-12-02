@@ -1,0 +1,416 @@
+package carrier_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/afluem/bounce"
+
+	"github.com/afluem/carrier"
+)
+
+// memQueue hands out its items once and keeps each outcome.
+type memQueue struct {
+	mu       sync.Mutex
+	items    []carrier.Item
+	outcomes map[string]carrier.Outcome
+}
+
+func (q *memQueue) Claim(_ context.Context, n int) ([]carrier.Item, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n = min(n, len(q.items))
+	out := q.items[:n]
+	q.items = q.items[n:]
+	return out, nil
+}
+
+func (q *memQueue) Record(_ context.Context, it carrier.Item, out carrier.Outcome) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.outcomes == nil {
+		q.outcomes = map[string]carrier.Outcome{}
+	}
+	q.outcomes[it.ID] = out
+	return nil
+}
+
+func items(n int, domain string) []carrier.Item {
+	out := make([]carrier.Item, n)
+	for i := range out {
+		m := message()
+		m.To = []string{fmt.Sprintf("user%d@%s", i, domain)}
+		out[i] = carrier.Item{ID: fmt.Sprint(i), Domain: domain, Message: m}
+	}
+	return out
+}
+
+var (
+	local = netip.MustParseAddr("127.0.0.1")
+	dead  = netip.MustParseAddr("127.0.0.2")
+)
+
+// engine delivers to mx.example.com at the fake MX for example.com.
+func engine(mx *fakeMX, q carrier.Queue) *carrier.Engine {
+	return &carrier.Engine{
+		Queue: q,
+		Resolver: resolver{
+			mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}},
+			ip: map[string][]netip.Addr{"mx.example.com": {local}},
+		},
+		Dialer: *dialer(mx),
+	}
+}
+
+func TestEngineReusesSessions(t *testing.T) {
+	mx := newFakeMX(t)
+	q := &memQueue{items: items(40, "example.com")}
+	e := engine(mx, q)
+	e.Connections = func(netip.Addr, string) int { return 3 }
+	e.MessagesPerSession = 100
+	n, err := e.Once(t.Context())
+	if err != nil || n != 40 {
+		t.Fatalf("Once = %d, %v; want 40", n, err)
+	}
+	reused := 0
+	for id, out := range q.outcomes {
+		if out.Status != carrier.StatusDelivered || len(out.Sessions) != 1 {
+			t.Fatalf("item %s: %+v, want delivered in one session", id, out)
+		}
+		if out.Sessions[0].Reused {
+			reused++
+			if strings.HasPrefix(out.Sessions[0].Lines[0].Text, "EHLO") {
+				t.Errorf("a reused session's lines start with EHLO")
+			}
+		}
+	}
+	if got := mx.connections(); got > 3 || mx.maxActive() > 3 {
+		t.Errorf("connections %d, peak %d; want at most 3", got, mx.maxActive())
+	}
+	if reused != 40-mx.connections() {
+		t.Errorf("reused %d of 40 over %d connections", reused, mx.connections())
+	}
+	e.Close()
+	waitFor(t, func() bool { return mx.count("QUIT") == mx.connections() })
+}
+
+func TestEngineMessagesPerSession(t *testing.T) {
+	mx := newFakeMX(t)
+	q := &memQueue{items: items(5, "example.com")}
+	e := engine(mx, q)
+	e.Connections = func(netip.Addr, string) int { return 1 }
+	e.MessagesPerSession = 2
+	if _, err := e.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := mx.connections(); got != 3 {
+		t.Errorf("connections %d, want 3 for 5 messages at 2 per session", got)
+	}
+}
+
+func TestEngineIdleTimeout(t *testing.T) {
+	mx := newFakeMX(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	e := engine(mx, &memQueue{})
+	e.Now = clock
+	e.IdleTimeout = time.Minute
+	deliver := func() carrier.Outcome { return e.Deliver(t.Context(), items(1, "example.com")[0]) }
+	deliver()
+	if out := deliver(); !out.Sessions[0].Reused {
+		t.Fatal("the second message did not reuse the idle session")
+	}
+	mu.Lock()
+	now = now.Add(time.Minute)
+	mu.Unlock()
+	if out := deliver(); out.Sessions[0].Reused || mx.connections() != 2 {
+		t.Errorf("reused %v over %d connections; want a new session after the idle timeout", out.Sessions[0].Reused, mx.connections())
+	}
+	waitFor(t, func() bool { return mx.count("QUIT") == 1 })
+}
+
+func TestEngineReplacesDroppedSession(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) { m.drop = true })
+	e := engine(mx, &memQueue{})
+	first := e.Deliver(t.Context(), items(1, "example.com")[0])
+	waitFor(t, func() bool { return mx.maxActive() == 1 && mx.count("DATA") == 1 })
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if first.Status != carrier.StatusDelivered || out.Status != carrier.StatusDelivered {
+		t.Fatalf("statuses %s, %s; want both delivered", first.Status, out.Status)
+	}
+	if len(out.Sessions) != 2 || !out.Sessions[0].Reused || out.Sessions[0].Err == nil || out.Sessions[1].Reused || out.Sessions[1].Err != nil {
+		t.Errorf("sessions %+v, want the dropped reused session and then a new one", out.Sessions)
+	}
+}
+
+func TestEngineNextHost(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Resolver = resolver{
+		mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 20}}},
+		ip: map[string][]netip.Addr{"a.example.com": {dead}, "b.example.com": {local}},
+	}
+	e.Dialer.DialTimeout = 200 * time.Millisecond
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Status != carrier.StatusDelivered || len(out.Sessions) != 2 {
+		t.Fatalf("outcome %+v, want delivered on the second host", out)
+	}
+	if s := out.Sessions[0]; s.Host != "a.example.com" || s.Err == nil || !s.Err.Session {
+		t.Errorf("first session %+v, want a failed connect to a.example.com", s)
+	}
+	if s := out.Sessions[1]; s.Host != "b.example.com" || s.Err != nil {
+		t.Errorf("second session %+v, want b.example.com", s)
+	}
+}
+
+func TestEngineReplyDecides(t *testing.T) {
+	for _, tc := range []struct {
+		reply  string
+		status carrier.Status
+	}{
+		{"550 5.1.1 no such user", carrier.StatusBounced},
+		{"451 4.7.28 slow down", carrier.StatusDeferred},
+	} {
+		t.Run(tc.reply[:3], func(t *testing.T) {
+			mx := newFakeMX(t, func(m *fakeMX) {
+				m.reply = func(line string) string {
+					if strings.HasPrefix(line, "RCPT") {
+						return tc.reply
+					}
+					return ""
+				}
+			})
+			e := engine(mx, &memQueue{})
+			e.Resolver = resolver{
+				mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 20}}},
+				ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}},
+			}
+			out := e.Deliver(t.Context(), items(1, "example.com")[0])
+			if out.Status != tc.status || len(out.Sessions) != 1 || out.Err == nil || out.Err.Stage != bounce.StageRCPT {
+				t.Errorf("outcome %+v, want %s after the first host's reply", out, tc.status)
+			}
+			if mx.count("RSET") != 1 {
+				t.Errorf("RSET sent %d times, want 1 to keep the session", mx.count("RSET"))
+			}
+		})
+	}
+}
+
+func TestEngineRefusedMessageClosesSession(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if line == "." {
+				return "451 4.3.0 try again"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Status != carrier.StatusDeferred || out.Sessions[0].Reused || mx.connections() != 2 {
+		t.Errorf("outcome %+v over %d connections; want no reuse after a refused message", out, mx.connections())
+	}
+}
+
+func TestEngineClearTextAfterHandshake(t *testing.T) {
+	cfg, _ := certificate(t, "mx.example.com")
+	mx := newFakeMX(t, func(m *fakeMX) { m.tls, m.breakTLS = cfg, true })
+	e := engine(mx, &memQueue{})
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Status != carrier.StatusDelivered || len(out.Sessions) != 2 {
+		t.Fatalf("outcome %+v, want delivered on a second, clear-text session", out)
+	}
+	if !errors.Is(out.Sessions[0].Err, carrier.ErrTLSHandshake) || out.Sessions[1].TLS != nil {
+		t.Errorf("sessions %+v, want a failed handshake then clear text", out.Sessions)
+	}
+	t.Run("required", func(t *testing.T) {
+		e := engine(mx, &memQueue{})
+		e.Dialer.TLS = carrier.TLSRequired
+		out := e.Deliver(t.Context(), items(1, "example.com")[0])
+		if out.Status != carrier.StatusDeferred || len(out.Sessions) != 1 || !errors.Is(out.Err, carrier.ErrTLSHandshake) {
+			t.Errorf("outcome %+v, want a deferral without clear text", out)
+		}
+	})
+}
+
+func TestEngineWithoutSession(t *testing.T) {
+	mx := newFakeMX(t)
+	t.Run("null MX", func(t *testing.T) {
+		e := engine(mx, &memQueue{})
+		e.Resolver = resolver{mx: map[string][]*net.MX{"example.com": {{Host: "."}}}}
+		out := e.Deliver(t.Context(), items(1, "example.com")[0])
+		if out.Status != carrier.StatusBounced || out.Err.Reply.Code != 556 || len(out.Sessions) != 0 {
+			t.Errorf("outcome %+v, want a 556 bounce without a session", out)
+		}
+	})
+	t.Run("invalid address", func(t *testing.T) {
+		e := engine(newFakeMX(t), &memQueue{})
+		e.Resolver = resolver{
+			mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 20}}},
+			ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}},
+		}
+		it := items(1, "example.com")[0]
+		it.Message.To = []string{"a b@example.com"}
+		out := e.Deliver(t.Context(), it)
+		if out.Status != carrier.StatusBounced || len(out.Sessions) != 1 || !errors.Is(out.Err, carrier.ErrAddress) {
+			t.Errorf("outcome %+v, want a bounce on the first host", out)
+		}
+	})
+	t.Run("route fails", func(t *testing.T) {
+		e := engine(mx, &memQueue{})
+		e.Route = func(context.Context, carrier.Item) (carrier.Source, error) {
+			return carrier.Source{}, errors.New("no address ready")
+		}
+		out := e.Deliver(t.Context(), items(1, "example.com")[0])
+		if out.Status != carrier.StatusDeferred || len(out.Sessions) != 0 || mx.connections() != 0 {
+			t.Errorf("outcome %+v, want a deferral without a session", out)
+		}
+	})
+	t.Run("no address of the source's family", func(t *testing.T) {
+		e := engine(mx, &memQueue{})
+		e.Route = func(context.Context, carrier.Item) (carrier.Source, error) {
+			return carrier.Source{Addr: netip.MustParseAddr("2001:db8::1")}, nil
+		}
+		e.Resolver = resolver{
+			mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}},
+			ip: map[string][]netip.Addr{"mx.example.com": {local}},
+		}
+		out := e.Deliver(t.Context(), items(1, "example.com")[0])
+		if out.Status != carrier.StatusDeferred || !strings.Contains(out.Err.Error(), "look up mx.example.com") {
+			t.Errorf("outcome %+v, want a deferral on the ip6 lookup", out)
+		}
+	})
+}
+
+func TestEngineRouteSetsSource(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Route = func(context.Context, carrier.Item) (carrier.Source, error) {
+		return carrier.Source{Addr: netip.MustParseAddr("192.0.2.10"), Local: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, HELO: "o10.example.org"}, nil
+	}
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Status != carrier.StatusDelivered || out.Sessions[0].Source != netip.MustParseAddr("192.0.2.10") {
+		t.Fatalf("outcome %+v", out)
+	}
+	if mx.count("EHLO o10.example.org") != 1 {
+		t.Errorf("commands %q, want the source's HELO", mx.got())
+	}
+}
+
+func TestEngineLimitWaitsForContext(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "hang"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Connections = func(netip.Addr, string) int { return 1 }
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	var wg sync.WaitGroup
+	outs := make([]carrier.Outcome, 2)
+	for i := range outs {
+		wg.Go(func() { outs[i] = e.Deliver(ctx, items(1, "example.com")[0]) })
+	}
+	wg.Wait()
+	for i, out := range outs {
+		if out.Status != carrier.StatusDeferred {
+			t.Errorf("item %d: %+v, want deferred when the context ends", i, out)
+		}
+	}
+	if mx.connections() != 1 {
+		t.Errorf("connections %d, want 1 under a limit of 1", mx.connections())
+	}
+}
+
+func TestEngineRun(t *testing.T) {
+	mx := newFakeMX(t)
+	q := &memQueue{items: items(5, "example.com")}
+	e := engine(mx, q)
+	e.Batch, e.Interval = 2, 10*time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- e.Run(ctx) }()
+	waitFor(t, func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.outcomes) == 5 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return mx.count("QUIT") == mx.connections() })
+}
+
+func TestEngineFullPoolClosesIdle(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Connections = func(netip.Addr, string) int { return 1 }
+	e.Resolver = resolver{
+		mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}}, "example.net": {{Host: "b.example.com.", Pref: 10}}},
+		ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}},
+	}
+	e.Provider = func(string) string { return "one" }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	out := e.Deliver(ctx, items(1, "example.net")[0])
+	if out.Status != carrier.StatusDelivered || mx.count("QUIT") != 1 {
+		t.Errorf("outcome %+v, QUIT %d; want the idle session closed for the new host", out, mx.count("QUIT"))
+	}
+}
+
+func TestEngineAfterClose(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Connections = func(netip.Addr, string) int { return 1 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	e.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if out := e.Deliver(ctx, items(1, "example.com")[0]); out.Status != carrier.StatusDelivered || out.Sessions[0].Reused {
+		t.Errorf("outcome %+v, want a new session after Close", out)
+	}
+}
+
+type failingQueue struct{ memQueue }
+
+func (q *failingQueue) Record(context.Context, carrier.Item, carrier.Outcome) error {
+	return errors.New("database is down")
+}
+
+func TestEngineLogsRecordFailure(t *testing.T) {
+	mx := newFakeMX(t)
+	var buf bytes.Buffer
+	q := &failingQueue{memQueue{items: items(1, "example.com")}}
+	e := engine(mx, q)
+	e.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	if _, err := e.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "carrier: record") || !strings.Contains(buf.String(), "database is down") {
+		t.Errorf("log %q, want the record failure", buf.String())
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met within 3s")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

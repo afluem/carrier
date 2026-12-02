@@ -15,9 +15,18 @@ Instructions for coding agents working on this repository.
 - `session.go`: `Dialer`, `TLSMode`, `Session` (`Dial`, `Send`, `Reset`,
   `Close`), `Result`, `Refusal`, `Verify`.
 - `mx.go`: `Resolver`, `MailHosts`.
+- `engine.go`: `Engine` (`Run`, `Once`, `Deliver`, `Close`), `Queue`,
+  `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`, and the
+  session pool: one `pool` per (`Source.Addr`, provider) with its open
+  count and idle sessions, keyed again by host and address; `acquire`
+  waits on the pool's `wake` channel, which `release` closes.
 - `fakemx_test.go`: `fakeMX`, a scripted SMTP server on 127.0.0.1 whose
   `reply` hook answers any command line (or `.` for the end of data) and
-  can `hang`; `certificate` issues a test CA and server certificate.
+  can `hang`, `drop` (close after each message) and `breakTLS`; it
+  counts connections and the peak open at once. `certificate` issues a
+  test CA and server certificate. `engine_test.go` has `memQueue`; its
+  `dead` address 127.0.0.2 has no listener (Linux refuses, macOS times
+  out, so tests using it set a short `DialTimeout`).
 - `release-please-config.json`, `.release-please-manifest.json` and
   `CHANGELOG.md` (written by the first release): the release state.
   `.github/workflows/release.yml` runs release-please on every push to
@@ -38,6 +47,8 @@ Instructions for coding agents working on this repository.
 - `Session` means another address or host may take the message now;
   setup failures (connect, greeting, EHLO, STARTTLS) always set it.
 - The trace never holds the message body.
+- Engine limits are per process; anything shared between processes
+  belongs to the `Queue` or the caller.
 - Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)
   and talk only to `fakeMX` on 127.0.0.1.
 - Doc comments on exported identifiers; no other code comments.
