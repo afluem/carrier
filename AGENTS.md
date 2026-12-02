@@ -40,6 +40,12 @@ Instructions for coding agents working on this repository.
 - `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
   `Engine.Override`, `CancelOverride`, `Overrides`, and `limits`, what a
   path may do at one moment.
+- `tlspolicy.go`: `TLSPolicy` (`Matches`, RFC 8461 patterns),
+  `PolicyType`, `TLSResult` and `tlsResult`, the RFC 8460 result of one
+  connection. Fetching and caching a policy belong to the caller
+  (`Engine.TLSPolicy`); `deliver` filters the hosts of an enforced policy,
+  `session` dials it with `TLSRequired` and sets the result, and
+  `acquire` reuses only a verified session for it.
 - `snapshot.go`: `PathState`, `Engine.Snapshot` and `Restore`. A new
   field of `controller`, `rateCtl` or `pool` that a restart must keep
   goes into `PathState` in the same change; the deferral window and the
@@ -52,7 +58,7 @@ Instructions for coding agents working on this repository.
   `reply` hook answers any command line (or `.` for the end of data) and
   can `hang`, `drop` (close after each message) and `breakTLS`; it
   counts connections and the peak open at once. `certificate` issues a
-  test CA and server certificate. `engine_test.go` has `memQueue`; its
+  test CA and server certificate; `certificateUntil` sets its expiry. `engine_test.go` has `memQueue`; its
   `dead` address 127.0.0.2 has no listener (Linux refuses, macOS times
   out, so tests using it set a short `DialTimeout`). `shaping_test.go`
   has `clock`, a settable `Now`, and `transitions`, an `OnTransition`

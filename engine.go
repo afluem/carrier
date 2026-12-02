@@ -120,7 +120,12 @@ type SessionLog struct {
 	TLS             *tls.ConnectionState
 	Verified        bool
 	OfferedStartTLS bool
-	Lines           []Line
+	// Policy is the recipient domain's TLS policy, nil when it has none;
+	// TLSResult is what the connection came to under it, for TLS
+	// reporting, unreported on a reused session.
+	Policy    *TLSPolicy
+	TLSResult TLSResult
+	Lines     []Line
 	// Err is the failure of the connection or the transaction, nil when
 	// the server took the message.
 	Err *Error
@@ -165,6 +170,11 @@ type Engine struct {
 	// RampInterval after its pause raises it by RateStep, back to the
 	// ceiling.
 	Rate func(source netip.Addr, provider string) float64
+	// TLSPolicy, when set, returns the TLS policy of a recipient domain,
+	// such as its cached MTA-STS policy, or nil for none. An enforced
+	// policy limits delivery to the hosts it names over TLSRequired; an
+	// error defers the item.
+	TLSPolicy func(ctx context.Context, domain string) (*TLSPolicy, error)
 	// OnTransition, when set, receives each change of a path's state,
 	// connection limit or rate, outside the Engine's lock.
 	OnTransition func(Transition)
@@ -199,6 +209,15 @@ type pool struct {
 	overrides []Override
 	seen      limits
 	seenSet   bool
+}
+
+// route is where the attempts of one item leave from and under which
+// policy.
+type route struct {
+	src    Source
+	key    poolKey
+	policy *TLSPolicy
+	force  bool
 }
 
 type conn struct {
@@ -316,6 +335,20 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
 		return out
 	}
+	r := route{src: src, key: key, force: item.Force}
+	if e.TLSPolicy != nil {
+		if r.policy, err = e.TLSPolicy(ctx, item.Domain); err != nil {
+			out.Status, out.Err = StatusDeferred, &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("TLS policy of %s: %w", item.Domain, err)}
+			return out
+		}
+	}
+	if r.policy.enforced() {
+		hosts = slices.DeleteFunc(hosts, func(h string) bool { return !r.policy.Matches(h) })
+		if len(hosts) == 0 {
+			out.Status, out.Err = StatusDeferred, &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w: %s names %s", ErrPolicyHosts, item.Domain, strings.Join(r.policy.MX, ", "))}
+			return out
+		}
+	}
 	network := "ip4"
 	if src.Addr.Is6() && !src.Addr.Is4In6() {
 		network = "ip6"
@@ -329,7 +362,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 			continue
 		}
 		for _, addr := range addrs {
-			final := e.attempt(ctx, item, src, key, host, addr, &out)
+			final := e.attempt(ctx, item, r, host, addr, &out)
 			if final {
 				return out
 			}
@@ -342,9 +375,10 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 // transaction in out. final means out stands; otherwise the next address
 // is tried. A reused session that fails without a reply is replaced once
 // by a new one to the same address.
-func (e *Engine) attempt(ctx context.Context, item Item, src Source, key poolKey, host string, addr netip.Addr, out *Outcome) bool {
+func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, addr netip.Addr, out *Outcome) bool {
+	key := r.key
 	for fresh := false; ; fresh = true {
-		c, err := e.session(ctx, src, key, host, addr, fresh, item.Force, out)
+		c, err := e.session(ctx, r, host, addr, fresh, out)
 		if err != nil {
 			out.Status, out.Err = StatusDeferred, asError(err)
 			if errors.Is(err, ErrPaused) {
@@ -394,8 +428,9 @@ func (e *Engine) attempt(ctx context.Context, item Item, src Source, key poolKey
 // SessionLog: an idle one unless fresh, else a new connection. A failed
 // connection is added to out.Sessions. With TLSOpportunistic a failed
 // handshake is tried once more in clear text.
-func (e *Engine) session(ctx context.Context, src Source, key poolKey, host string, addr netip.Addr, fresh, force bool, out *Outcome) (*conn, error) {
-	c, err := e.acquire(ctx, key, host, addr, fresh, force)
+func (e *Engine) session(ctx context.Context, r route, host string, addr netip.Addr, fresh bool, out *Outcome) (*conn, error) {
+	src, key := r.src, r.key
+	c, err := e.acquire(ctx, key, host, addr, fresh, r.force, r.policy.enforced())
 	if err != nil {
 		var pe *Error
 		if errors.As(err, &pe) {
@@ -403,7 +438,7 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 		}
 		return nil, &Error{Stage: bounce.StageConnect, Temporary: true, Err: err}
 	}
-	l := &SessionLog{Source: src.Addr, Host: host, Started: e.now()}
+	l := &SessionLog{Source: src.Addr, Host: host, Started: e.now(), Policy: r.policy}
 	if c != nil {
 		l.Reused, l.Remote = true, c.s.Remote()
 		l.TLS, l.Verified, l.OfferedStartTLS = c.s.TLS(), c.s.Verified(), c.s.OfferedStartTLS()
@@ -411,6 +446,9 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 		return c, nil
 	}
 	mode := e.Dialer.TLS
+	if r.policy.enforced() {
+		mode = TLSRequired
+	}
 	for {
 		c = &conn{host: host, addr: addr}
 		c.setLog(l)
@@ -424,10 +462,12 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 			c.s = s
 			l.Remote = s.Remote()
 			l.TLS, l.Verified, l.OfferedStartTLS = s.TLS(), s.Verified(), s.OfferedStartTLS()
+			l.TLSResult = tlsResult(s, nil, mode, host, r.policy, e.Dialer.RootCAs)
 			return c, nil
 		}
 		se := asError(err)
 		l.Err, l.Took, l.Remote = se, e.now().Sub(l.Started), se.Reply.Remote
+		l.TLSResult = tlsResult(nil, err, mode, host, r.policy, e.Dialer.RootCAs)
 		c.setLog(nil)
 		out.Sessions = append(out.Sessions, *l)
 		e.observe(key, false, se)
@@ -436,14 +476,14 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 			return nil, se
 		}
 		mode = TLSOff
-		l = &SessionLog{Source: src.Addr, Host: host, Started: e.now()}
+		l = &SessionLog{Source: src.Addr, Host: host, Started: e.now(), Policy: r.policy}
 	}
 }
 
 // acquire returns an idle session to addr of host, or nil with a slot to
 // open one. A full pool closes an idle session to another address, else
 // waits until a session is released. A paused path returns ErrPaused.
-func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh, force bool) (*conn, error) {
+func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh, force, verified bool) (*conn, error) {
 	for {
 		var stale []*conn
 		e.mu.Lock()
@@ -468,7 +508,7 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		var got *conn
 		slot := false
 		for i, c := range p.idle {
-			if !fresh && c.host == host && c.addr == addr {
+			if !fresh && c.host == host && c.addr == addr && (!verified || c.s.Verified()) {
 				got = c
 				p.idle = append(p.idle[:i], p.idle[i+1:]...)
 				break

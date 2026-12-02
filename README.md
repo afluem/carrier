@@ -111,6 +111,18 @@ err := e.Run(ctx)
 - A `Route` error defers the item without a session; wrapped by
   `DeferUntil`, it sets `Outcome.NotBefore`, such as the next day for a
   source at its warm-up limit.
+- `Engine.TLSPolicy` returns a recipient domain's TLS policy, such as
+  its MTA-STS policy (RFC 8461) from the caller's cache. In enforce mode
+  only the hosts its MX patterns name receive the item, over
+  `TLSRequired`, and an idle session that did not verify is not reused;
+  when no host matches, the item is deferred with `ErrPolicyHosts`. In
+  testing mode the policy only changes what is reported.
+- Each `SessionLog` carries the `Policy` and its `TLSResult`, the result
+  type of a TLS report (RFC 8460): `success`, `starttls-not-supported`,
+  `certificate-host-mismatch`, `certificate-expired`,
+  `certificate-not-trusted` or `validation-failure`. A session that
+  ended before STARTTLS, the clear-text retry after a failed handshake
+  and a reused session are unreported, so each connection counts once.
 - `Item.Force` sends an item through its path's pause and rate, as a test
   send asks; the connection limit still applies.
 
@@ -191,8 +203,7 @@ else `Engine.MessagesPerSession`.
 
 ## Status
 
-Before 1.0. Planned next: MTA-STS and DANE policies, and TLS reporting
-counters.
+Before 1.0. Planned next: DANE (TLSA) policies.
 
 ## License
 

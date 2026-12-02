@@ -1,0 +1,116 @@
+package carrier
+
+import (
+	"crypto/x509"
+	"errors"
+	"strings"
+)
+
+// PolicyType is the policy type of a TLS report (RFC 8460 section 4.3).
+type PolicyType string
+
+// Policy types a TLSPolicy has.
+const (
+	PolicyNone PolicyType = "no-policy-found"
+	PolicySTS  PolicyType = "sts"
+)
+
+// TLSPolicy is a recipient domain's TLS policy, such as its MTA-STS
+// policy (RFC 8461) in testing or enforce mode. A policy in mode none is
+// no policy.
+type TLSPolicy struct {
+	Type PolicyType
+	// ID identifies the policy in reports, such as the id of the
+	// _mta-sts TXT record.
+	ID string
+	// Enforce delivers only to the hosts MX names, over TLS with a
+	// certificate valid for the host; without it the policy is in testing
+	// mode and only reported against.
+	Enforce bool
+	// MX are the policy's host patterns: a name, or "*." and a name that
+	// matches one more label on the left.
+	MX []string
+}
+
+// ErrPolicyHosts: the recipient domain's enforced TLS policy names none
+// of its mail hosts.
+var ErrPolicyHosts = errors.New("carrier: no mail host matches the enforced TLS policy")
+
+func (p *TLSPolicy) enforced() bool { return p != nil && p.Enforce }
+
+// Matches reports whether host is one of the policy's MX patterns,
+// compared without case and a trailing dot.
+func (p *TLSPolicy) Matches(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, pattern := range p.MX {
+		pattern = strings.ToLower(strings.TrimSuffix(pattern, "."))
+		if suffix, ok := strings.CutPrefix(pattern, "*."); ok {
+			label, rest, found := strings.Cut(host, ".")
+			if found && label != "" && rest == suffix {
+				return true
+			}
+			continue
+		}
+		if host == pattern {
+			return true
+		}
+	}
+	return false
+}
+
+// TLSResult is what a session's TLS came to for a TLS report (RFC 8460
+// section 4.3): success or a failure's result type.
+type TLSResult string
+
+// Results of a SessionLog. TLSUnreported is a session a report does not
+// count: one that ended before STARTTLS, ran in clear text by choice, or
+// reused a connection already counted.
+const (
+	TLSUnreported              TLSResult = ""
+	TLSSuccess                 TLSResult = "success"
+	TLSStartTLSNotSupported    TLSResult = "starttls-not-supported"
+	TLSCertificateHostMismatch TLSResult = "certificate-host-mismatch"
+	TLSCertificateExpired      TLSResult = "certificate-expired"
+	TLSCertificateNotTrusted   TLSResult = "certificate-not-trusted"
+	TLSValidationFailure       TLSResult = "validation-failure"
+)
+
+// tlsResult is the result of a session to host that Dial opened as s or
+// failed with err, in mode, under policy. Without a policy a session
+// succeeds once TLS starts; under one the host must match it and present
+// a certificate valid for its name.
+func tlsResult(s *Session, err error, mode TLSMode, host string, policy *TLSPolicy, roots *x509.CertPool) TLSResult {
+	switch {
+	case errors.Is(err, ErrNoStartTLS):
+		return TLSStartTLSNotSupported
+	case errors.Is(err, ErrTLSHandshake):
+		return certificateResult(err)
+	case err != nil, mode == TLSOff:
+		return TLSUnreported
+	case s.TLS() == nil:
+		return TLSStartTLSNotSupported
+	case policy == nil:
+		return TLSSuccess
+	case !policy.Matches(host):
+		return TLSValidationFailure
+	}
+	if err := Verify(*s.TLS(), host, roots); err != nil {
+		return certificateResult(err)
+	}
+	return TLSSuccess
+}
+
+func certificateResult(err error) TLSResult {
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	var unknown x509.UnknownAuthorityError
+	switch {
+	case errors.As(err, &host):
+		return TLSCertificateHostMismatch
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return TLSCertificateExpired
+	case errors.As(err, &unknown):
+		return TLSCertificateNotTrusted
+	}
+	return TLSValidationFailure
+}

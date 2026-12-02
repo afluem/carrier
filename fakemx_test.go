@@ -211,6 +211,12 @@ func (m *fakeMX) session(c net.Conn) {
 // and the pool of the CA that issued it.
 func certificate(t *testing.T, host string) (*tls.Config, *x509.CertPool) {
 	t.Helper()
+	return certificateUntil(t, host, time.Now().Add(time.Hour))
+}
+
+// certificateUntil is certificate with a leaf that expires at notAfter.
+func certificateUntil(t *testing.T, host string, notAfter time.Time) (*tls.Config, *x509.CertPool) {
+	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +240,7 @@ func certificate(t *testing.T, host string) (*tls.Config, *x509.CertPool) {
 	}
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, caCert, &key.PublicKey, caKey)
