@@ -155,6 +155,14 @@ expiry belong to the `Queue`, and so does a signal with `ScopeDomain`
 (Gmail naming the sending DKIM domain): `Outcome.Signal` hands it over,
 and only the queue can hold that domain's items on every path and node.
 
+`Engine.Snapshot` returns what each path has learned (connection limit,
+pause and last signal, rate and its ramp, overrides) as `PathState`
+values that encode to JSON; `Restore` hands them to a new Engine before
+`Run`, so a restart keeps a pause and its backoff. Restore emits no
+`Transition`, clamps limits to the current ceilings and drops overrides
+that ended or end more than `MaxOverride` away. `OnTransition` is a
+moment worth storing a snapshot.
+
 ## Providers
 
 `DefaultProviders`, ceilings per source address (suffixes checked with
@@ -178,8 +186,8 @@ else `Engine.MessagesPerSession`.
 
 ## Status
 
-Before 1.0. Planned next: a snapshot of the path state that survives a
-restart, MTA-STS and DANE policies, and TLS reporting counters.
+Before 1.0. Planned next: MTA-STS and DANE policies, and TLS reporting
+counters.
 
 ## License
 

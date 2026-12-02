@@ -1,0 +1,125 @@
+package carrier_test
+
+import (
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/afluem/carrier"
+)
+
+func TestSnapshotRestoresPause(t *testing.T) {
+	var mu sync.Mutex
+	throttle := true
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			mu.Lock()
+			defer mu.Unlock()
+			if throttle && strings.HasPrefix(line, "RCPT") {
+				return "421 4.7.28 unusual rate from your IP address"
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Rate = func(netip.Addr, string) float64 { return 10 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 1, Reason: "warm-up", Actor: "operator", Until: clk.Now().Add(2 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(e.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states []carrier.PathState
+	if err := json.Unmarshal(raw, &states); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	throttle = false
+	mu.Unlock()
+
+	var rec transitions
+	next := engine(mx, &memQueue{})
+	next.Now, next.OnTransition = clk.Now, rec.add
+	next.Rate = e.Rate
+	next.Restore(states)
+	p := path(t, next)
+	if p.State != carrier.StatePaused || p.Limit != 1 || !near(p.Rate, 5) || p.Last.Rule != "gmail-rate" || len(p.Overrides) != 1 || p.Overrides[0].ID != o.ID {
+		t.Fatalf("restored path %+v, want the pause, halved rate and override", p)
+	}
+	if got := rec.all(); len(got) != 0 {
+		t.Errorf("transitions on restore %+v, want none", got)
+	}
+	if out := next.Deliver(t.Context(), items(1, "example.com")[0]); !errors.Is(out.Err, carrier.ErrPaused) || mx.connections() != 1 {
+		t.Errorf("outcome %+v, want the restored pause to hold", out)
+	}
+	clk.Add(10*time.Minute + carrier.RampInterval)
+	if p := path(t, next); p.State != carrier.StateRamping || !near(p.Rate, 6.25) || p.Limit != 1 {
+		t.Errorf("path %+v, want the ramp to go on from the snapshot", p)
+	}
+}
+
+func TestRestoreDropsBadOverrides(t *testing.T) {
+	clk := newClock()
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Now = clk.Now
+	e.Restore([]carrier.PathState{{
+		Provider: "mx.example.com", Limit: -3, Clean: -1, Rate: -1,
+		Overrides: []carrier.Override{
+			{ID: "ended", Pause: true, Reason: "x", Until: clk.Now().Add(-time.Minute)},
+			{ID: "too-long", Pause: true, Reason: "x", Until: clk.Now().Add(carrier.MaxOverride + time.Minute)},
+			{ID: "kept", Connections: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
+		},
+	}})
+	s := e.Snapshot()
+	if len(s) != 1 || s[0].Limit != 0 || s[0].Clean != 0 || s[0].Rate != 0 || len(s[0].Overrides) != 1 || s[0].Overrides[0].ID != "kept" {
+		t.Fatalf("snapshot %+v, want negatives zeroed and only the valid override", s)
+	}
+	if p := path(t, e); p.Limit != 2 || p.State != carrier.StateRamping {
+		t.Errorf("path %+v, want a new path held at 2 by the override", p)
+	}
+}
+
+func TestSnapshotOrder(t *testing.T) {
+	e := engine(newFakeMX(t), &memQueue{})
+	b, a := netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("192.0.2.1")
+	e.Restore([]carrier.PathState{{Source: b, Provider: "a"}, {Source: a, Provider: "z"}, {Source: a, Provider: "b"}})
+	s := e.Snapshot()
+	if len(s) != 3 || s[0].Source != a || s[0].Provider != "b" || s[1].Provider != "z" || s[2].Source != b {
+		t.Errorf("snapshot %+v, want ordered by source then provider", s)
+	}
+}
+
+func TestRestoreKeepsCleanCount(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	var rec transitions
+	e.OnTransition = rec.add
+	e.Restore([]carrier.PathState{{Provider: "mx.example.com", Limit: 2, Clean: 1}})
+	if p := path(t, e); p.Limit != 2 {
+		t.Fatalf("path %+v, want the restored limit", p)
+	}
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	tr := rec.all()
+	if p := path(t, e); p.Limit != 3 || len(tr) != 1 || tr[0].Limit != 2 || tr[0].NewLimit != 3 {
+		t.Errorf("path %+v, transitions %+v; want one rise from 2 to 3, none from the restore itself", p, tr)
+	}
+}
+
+func TestSnapshotCarriesCleanCount(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if s := e.Snapshot(); len(s) != 1 || s[0].Limit != carrier.InitialConnections || s[0].Clean != 1 {
+		t.Errorf("snapshot %+v, want limit %d with one clean delivery", s, carrier.InitialConnections)
+	}
+}

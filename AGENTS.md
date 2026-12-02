@@ -40,6 +40,10 @@ Instructions for coding agents working on this repository.
 - `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
   `Engine.Override`, `CancelOverride`, `Overrides`, and `limits`, what a
   path may do at one moment.
+- `snapshot.go`: `PathState`, `Engine.Snapshot` and `Restore`. A new
+  field of `controller`, `rateCtl` or `pool` that a restart must keep
+  goes into `PathState` in the same change; the deferral window and the
+  GCRA arrival time are left out on purpose.
 - `queuetest/`: `Run`, the conformance suite of the `Queue` contract,
   and `Harness`; `queuetest_test.go` runs it on an in-memory reference
   queue. A change to the contract in `Queue`'s doc changes the suite in
