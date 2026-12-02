@@ -73,8 +73,6 @@ e := &carrier.Engine{
 	Route: func(ctx context.Context, it carrier.Item) (carrier.Source, error) {
 		return carrier.Source{Addr: public, Local: private, HELO: "o1.mail.example.org"}, nil
 	},
-	Provider:    mailboxOf, // "gmail" for gmail.com and googlemail.com
-	Connections: func(netip.Addr, string) int { return 10 },
 }
 err := e.Run(ctx)
 ```
@@ -90,6 +88,12 @@ err := e.Run(ctx)
 - Each path, a `Source.Addr` and a provider, opens at most its adaptive
   limit of sessions; a full pool closes an idle session to another host
   before opening one.
+- The provider of an item is the first of `Engine.Providers`
+  (`DefaultProviders` when nil) whose MX suffixes match every mail host
+  of its domain, so `gmail.com` and a Google Workspace domain share the
+  path to `google`. A destination no provider matches is its `Site`, its
+  MX hosts sorted and joined by commas, shared by the domains hosted on
+  them. `Engine.Provider` can name it instead.
 - With `TLSOpportunistic`, a failed handshake is tried once more on the
   same address in clear text.
 
@@ -137,11 +141,32 @@ The limits live in the Engine's process: two Engines sending from the same
 address each apply their own. Scheduling of deferred items, retries and
 expiry belong to the `Queue`.
 
+## Providers
+
+`DefaultProviders`, ceilings per source address (suffixes checked with
+`dig MX` on 2026-12-02):
+
+| Provider | MX suffixes | Connections | Messages per session | Source |
+|---|---|---|---|---|
+| `google` | `.google.com`, `.googlemail.com` | 5 | 50 | practice (KumoMTA) |
+| `yahoo` (AOL too) | `.yahoodns.net` | 10 | 20 | practice (KumoMTA) |
+| `outlook` | `.olc.protection.outlook.com` | 5 | 50 | practice (KumoMTA) |
+| `microsoft365` | `.mail.protection.outlook.com`, `.mx.microsoft` | 5 | 50 | practice (KumoMTA) |
+| `icloud` | `.icloud.com` | 10 | 5 | practice (KumoMTA) |
+| `comcast` | `.comcast.net` | 25 | 1000 | [Xfinity](https://www.xfinity.com/support/articles/email-errors) |
+| `gmx` (WEB.DE too) | `.gmx.net`, `.web.de` | 4 | 20 | practice (KumoMTA) |
+| `orange` | `.orange.fr` | 2 | 100 | practice (KumoMTA) |
+
+None sets a rate. A path's ceilings come from `Engine.Connections` and
+`Engine.Rate` when they return more than 0, else from its provider, else
+`DefaultConnections` and no rate; `MessagesPerSession` from its provider,
+else `Engine.MessagesPerSession`.
+
 ## Status
 
-Before 1.0. Planned next: a provider table that groups MX hosts, pauses
-shared across nodes for replies that name the sending domain, a PostgreSQL `Queue`, MTA-STS and DANE policies, and TLS
-reporting counters.
+Before 1.0. Planned next: pauses shared across nodes for replies that
+name the sending domain, a PostgreSQL `Queue`, MTA-STS and DANE policies,
+and TLS reporting counters.
 
 ## License
 

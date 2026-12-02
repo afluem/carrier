@@ -24,13 +24,19 @@ Instructions for coding agents working on this repository.
   overrides; `refresh` combines them into `limits` and reports the
   difference from the last `limits` seen as a `Transition`, so every
   change (a signal, a ramp step, a pause or override that ended) is
-  emitted once. `admit` takes the item's rate token before any DNS
-  lookup. `Paths` and `OnTransition` expose the state.
+  emitted once. `admit` takes the item's rate token after the MX
+  lookup, which names the provider, and before any address lookup or
+  session. `Paths` and `OnTransition` expose the state.
 - `shaping.go`: `Classify` and the ordered `shapingRules` (enhanced
   codes, then tokens), `Signal`, `Class`, `Scope`, `State`,
   `Transition`, `PathStatus`, and `controller`, the adaptive limit of one
   path (slow start, one fewer on a connection signal or a deferral
   window, pause then one connection on a throttle signal).
+- `providers.go`: `Provider`, `DefaultProviders`, `ProviderOf` (every MX
+  host must match a suffix), `Site` (the name of an unmatched MX set).
+  `Engine.provider` picks the path's provider after `MailHosts`;
+  `ceiling`, `rateCeiling` and `messagesPerSession` read the Engine's
+  functions, then the provider, then the defaults.
 - `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
   `Engine.Override`, `CancelOverride`, `Overrides`, and `limits`, what a
   path may do at one moment.
@@ -66,6 +72,9 @@ Instructions for coding agents working on this repository.
 - Every shaping rule carries its source: a receiver's documentation URL,
   `practice` or `proposal`. A rule matches codes and provider tokens, never
   free reply text alone, except the generic "too many connections".
+- A `DefaultProviders` entry carries its `Source` and a suffix checked
+  with `dig MX` against the provider's domains; the README table and its
+  date change with it.
 - Automation and overrides only lower a path below its ceilings
   (`Connections`, `Rate`), never above them. An override needs a reason
   and ends within `MaxOverride`.

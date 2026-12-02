@@ -129,7 +129,7 @@ func TestOverridePausesUntilCancelled(t *testing.T) {
 	var rec transitions
 	e := engine(mx, &memQueue{})
 	e.Now, e.OnTransition = clk.Now, rec.add
-	o, err := e.Override(carrier.Override{Provider: "example.com", Pause: true, Reason: "complaints spike", Actor: "agent:triage", Until: clk.Now().Add(time.Hour)})
+	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints spike", Actor: "agent:triage", Until: clk.Now().Add(time.Hour)})
 	if err != nil || o.ID == "" {
 		t.Fatalf("Override = %+v, %v", o, err)
 	}
@@ -160,7 +160,7 @@ func TestOverrideCapsAndExpires(t *testing.T) {
 	e.Now, e.OnTransition = clk.Now, rec.add
 	e.Rate = func(netip.Addr, string) float64 { return 50 }
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	o, err := e.Override(carrier.Override{Provider: "example.com", Connections: 1, Rate: 2, Reason: "warm-up", Actor: "operator", Until: clk.Now().Add(time.Hour)})
+	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 1, Rate: 2, Reason: "warm-up", Actor: "operator", Until: clk.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestOverrideCapsAndExpires(t *testing.T) {
 	if p.Limit != 1 || !near(p.Rate, 2) || p.State != carrier.StateRamping || len(p.Overrides) != 1 {
 		t.Fatalf("path %+v, want the override's limits", p)
 	}
-	if _, err := e.Override(carrier.Override{Provider: "example.com", Connections: 99, Rate: 99, Reason: "wider", Until: clk.Now().Add(time.Hour)}); err != nil {
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 99, Rate: 99, Reason: "wider", Until: clk.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if p := path(t, e); p.Limit != 1 || !near(p.Rate, 2) {
@@ -220,7 +220,7 @@ func TestRateOverrideOnlyIsRamping(t *testing.T) {
 	e := engine(mx, &memQueue{})
 	e.Rate = func(netip.Addr, string) float64 { return 50 }
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	if _, err := e.Override(carrier.Override{Provider: "example.com", Rate: 1, Reason: "slow", Until: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Rate: 1, Reason: "slow", Until: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if p := path(t, e); p.Limit != p.Ceiling || p.State != carrier.StateRamping {

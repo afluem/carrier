@@ -134,21 +134,30 @@ type Engine struct {
 	// Route picks the Source of an item; nil sends every item from the
 	// zero Source. An error defers the item without a session.
 	Route func(ctx context.Context, item Item) (Source, error)
-	// Provider names the mailbox provider of a recipient domain, the key
-	// of connection limits; nil uses the domain in lower case.
-	Provider func(domain string) string
+	// Providers are the mailbox providers the Engine knows; nil means
+	// DefaultProviders. A path's provider is the first whose MX suffixes
+	// match every mail host of the item's domain, else the Site of those
+	// hosts.
+	Providers []Provider
+	// Provider, when set and not "", names the provider of a recipient
+	// domain and its mail hosts in place of Providers; a name found in
+	// Providers still takes its ceilings.
+	Provider func(domain string, hosts []string) string
 	// Connections is the ceiling of sessions open at once from source to
-	// provider; nil, or a result below 1, means DefaultConnections.
+	// provider; nil, or a result below 1, takes the provider's
+	// Connections, else DefaultConnections.
 	Connections func(source netip.Addr, provider string) int
 	// Rate is the ceiling of messages a second from source to provider;
-	// nil, or a result of 0, means no limit. A throttle signal cuts the
-	// path's rate by RateCut and each clean RampInterval after its pause
-	// raises it by RateStep, back to the ceiling.
+	// nil, or a result of 0, takes the provider's Rate, else no limit. A
+	// throttle signal cuts the path's rate by RateCut and each clean
+	// RampInterval after its pause raises it by RateStep, back to the
+	// ceiling.
 	Rate func(source netip.Addr, provider string) float64
 	// OnTransition, when set, receives each change of a path's state,
 	// connection limit or rate, outside the Engine's lock.
 	OnTransition func(Transition)
-	// MessagesPerSession is the most transactions one session carries.
+	// MessagesPerSession is the most transactions one session carries to
+	// a provider without its own MessagesPerSession.
 	MessagesPerSession int
 	// IdleTimeout is how long a session waits for the next message.
 	IdleTimeout time.Duration
@@ -273,15 +282,15 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 		}
 	}
 	out := Outcome{Source: src}
-	key := poolKey{source: src.Addr, provider: e.provider(item.Domain)}
-	if at, err := e.admit(ctx, key); err != nil {
-		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
-		return out
-	}
 	hosts, err := MailHosts(ctx, e.Resolver, item.Domain)
 	if err != nil {
 		out.Err = asError(err)
 		out.Status = statusOf(out.Err)
+		return out
+	}
+	key := poolKey{source: src.Addr, provider: e.provider(item.Domain, hosts)}
+	if at, err := e.admit(ctx, key); err != nil {
+		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
 		return out
 	}
 	network := "ip4"
@@ -510,7 +519,7 @@ func (e *Engine) release(key poolKey, c *conn, keep bool) {
 	p := e.pool(key)
 	now := e.now()
 	l, t, changed := e.refresh(p, key, now)
-	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession() && p.open <= l.conns && l.state != StatePaused)
+	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession(key) && p.open <= l.conns && l.state != StatePaused)
 	if c != nil && !closing {
 		c.used = now
 		p.idle = append(p.idle, c)
@@ -532,14 +541,38 @@ func (e *Engine) ceiling(key poolKey) int {
 			return n
 		}
 	}
+	if p, ok := e.known(key.provider); ok && p.Connections > 0 {
+		return p.Connections
+	}
 	return DefaultConnections
 }
 
 func (e *Engine) rateCeiling(key poolKey) float64 {
 	if e.Rate != nil {
-		return max(0, e.Rate(key.source, key.provider))
+		if r := e.Rate(key.source, key.provider); r > 0 {
+			return r
+		}
+	}
+	if p, ok := e.known(key.provider); ok {
+		return max(0, p.Rate)
 	}
 	return 0
+}
+
+func (e *Engine) providers() []Provider {
+	if e.Providers == nil {
+		return DefaultProviders
+	}
+	return e.Providers
+}
+
+// known returns the provider named name.
+func (e *Engine) known(name string) (Provider, bool) {
+	i := slices.IndexFunc(e.providers(), func(p Provider) bool { return p.Name == name })
+	if i < 0 {
+		return Provider{}, false
+	}
+	return e.providers()[i], true
 }
 
 // refresh computes the limits of p, held under e.mu, and the transition
@@ -645,11 +678,16 @@ func (e *Engine) pool(key poolKey) *pool {
 	return p
 }
 
-func (e *Engine) provider(domain string) string {
+func (e *Engine) provider(domain string, hosts []string) string {
 	if e.Provider != nil {
-		return e.Provider(domain)
+		if name := e.Provider(domain, hosts); name != "" {
+			return name
+		}
 	}
-	return strings.ToLower(domain)
+	if p, ok := ProviderOf(e.providers(), hosts); ok {
+		return p.Name
+	}
+	return Site(hosts)
 }
 
 func (e *Engine) now() time.Time {
@@ -687,7 +725,10 @@ func (e *Engine) idleTimeout() time.Duration {
 	return DefaultIdleTimeout
 }
 
-func (e *Engine) messagesPerSession() int {
+func (e *Engine) messagesPerSession(key poolKey) int {
+	if p, ok := e.known(key.provider); ok && p.MessagesPerSession > 0 {
+		return p.MessagesPerSession
+	}
 	if e.MessagesPerSession > 0 {
 		return e.MessagesPerSession
 	}

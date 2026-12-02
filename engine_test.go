@@ -361,7 +361,7 @@ func TestEngineFullPoolClosesIdle(t *testing.T) {
 		mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}}, "example.net": {{Host: "b.example.com.", Pref: 10}}},
 		ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}},
 	}
-	e.Provider = func(string) string { return "one" }
+	e.Provider = func(string, []string) string { return "one" }
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()

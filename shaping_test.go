@@ -138,7 +138,7 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 	conns := mx.connections()
 	clk.Add(9 * time.Minute)
 	working := e.Resolver
-	e.Resolver = resolver{mxErr: errors.New("the pause must not look up DNS")}
+	e.Resolver = resolver{mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}}, ipErr: errors.New("the pause must not look up addresses")}
 	out = e.Deliver(t.Context(), items(1, "example.com")[0])
 	e.Resolver = working
 	if !errors.Is(out.Err, carrier.ErrPaused) || len(out.Sessions) != 0 || mx.connections() != conns {
@@ -157,7 +157,7 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 	var got []string
 	for _, tr := range rec.all() {
 		got = append(got, fmt.Sprintf("%s->%s %d->%d %s", tr.From, tr.To, tr.Limit, tr.NewLimit, tr.Signal.Rule))
-		if tr.Provider != "example.com" {
+		if tr.Provider != "mx.example.com" {
 			t.Errorf("transition %+v names provider %q", tr, tr.Provider)
 		}
 	}
