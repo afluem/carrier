@@ -414,3 +414,21 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestRouteDefersUntil(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	at := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	limit := errors.New("every address sent its warm-up limit for today")
+	e.Route = func(context.Context, carrier.Item) (carrier.Source, error) {
+		return carrier.Source{}, fmt.Errorf("route: %w", carrier.DeferUntil(at, limit))
+	}
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Status != carrier.StatusDeferred || !out.NotBefore.Equal(at) || !errors.Is(out.Err, limit) || !strings.HasSuffix(out.Err.Error(), "route: "+limit.Error()) || mx.connections() != 0 {
+		t.Errorf("outcome %+v (%v), want deferred until %v without a session", out, out.Err, at)
+	}
+	e.Route = func(context.Context, carrier.Item) (carrier.Source, error) { return carrier.Source{}, limit }
+	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); !out.NotBefore.IsZero() {
+		t.Errorf("NotBefore %v for a plain route error, want the queue's backoff", out.NotBefore)
+	}
+}

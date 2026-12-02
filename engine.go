@@ -43,6 +43,9 @@ type Item struct {
 	ID      string
 	Domain  string
 	Message Message
+	// Force sends the item through its path's pause and rate, as a test
+	// send asks; the path's connection limit still applies.
+	Force bool
 }
 
 // Queue holds the items an Engine delivers. Package queuetest checks an
@@ -140,7 +143,8 @@ type Engine struct {
 	// ignored.
 	Dialer Dialer
 	// Route picks the Source of an item; nil sends every item from the
-	// zero Source. An error defers the item without a session.
+	// zero Source. An error defers the item without a session, until the
+	// time DeferUntil gives it.
 	Route func(ctx context.Context, item Item) (Source, error)
 	// Providers are the mailbox providers the Engine knows; nil means
 	// DefaultProviders. A path's provider is the first whose MX suffixes
@@ -292,7 +296,12 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	if e.Route != nil {
 		var err error
 		if src, err = e.Route(ctx, item); err != nil {
-			return Outcome{Status: StatusDeferred, Err: &Error{Stage: bounce.StageConnect, Temporary: true, Err: err}}
+			out := Outcome{Status: StatusDeferred, Err: &Error{Stage: bounce.StageConnect, Temporary: true, Err: err}}
+			var d *deferral
+			if errors.As(err, &d) {
+				out.NotBefore = d.until
+			}
+			return out
 		}
 	}
 	out := Outcome{Source: src}
@@ -303,7 +312,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 		return out
 	}
 	key := poolKey{source: src.Addr, provider: e.provider(item.Domain, hosts)}
-	if at, err := e.admit(ctx, key); err != nil {
+	if at, err := e.admit(ctx, key, item.Force); err != nil {
 		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
 		return out
 	}
@@ -335,7 +344,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 // by a new one to the same address.
 func (e *Engine) attempt(ctx context.Context, item Item, src Source, key poolKey, host string, addr netip.Addr, out *Outcome) bool {
 	for fresh := false; ; fresh = true {
-		c, err := e.session(ctx, src, key, host, addr, fresh, out)
+		c, err := e.session(ctx, src, key, host, addr, fresh, item.Force, out)
 		if err != nil {
 			out.Status, out.Err = StatusDeferred, asError(err)
 			if errors.Is(err, ErrPaused) {
@@ -385,8 +394,8 @@ func (e *Engine) attempt(ctx context.Context, item Item, src Source, key poolKey
 // SessionLog: an idle one unless fresh, else a new connection. A failed
 // connection is added to out.Sessions. With TLSOpportunistic a failed
 // handshake is tried once more in clear text.
-func (e *Engine) session(ctx context.Context, src Source, key poolKey, host string, addr netip.Addr, fresh bool, out *Outcome) (*conn, error) {
-	c, err := e.acquire(ctx, key, host, addr, fresh)
+func (e *Engine) session(ctx context.Context, src Source, key poolKey, host string, addr netip.Addr, fresh, force bool, out *Outcome) (*conn, error) {
+	c, err := e.acquire(ctx, key, host, addr, fresh, force)
 	if err != nil {
 		var pe *Error
 		if errors.As(err, &pe) {
@@ -434,14 +443,14 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 // acquire returns an idle session to addr of host, or nil with a slot to
 // open one. A full pool closes an idle session to another address, else
 // waits until a session is released. A paused path returns ErrPaused.
-func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh bool) (*conn, error) {
+func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh, force bool) (*conn, error) {
 	for {
 		var stale []*conn
 		e.mu.Lock()
 		p := e.pool(key)
 		now := e.now()
 		l, t, changed := e.refresh(p, key, now)
-		if l.state == StatePaused {
+		if l.state == StatePaused && !force {
 			e.mu.Unlock()
 			e.emitIf(key, t, changed)
 			return nil, pausedError(l.until)
@@ -495,7 +504,10 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 // admit waits for room in the path's rate, up to RateWait. A paused path
 // returns ErrPaused, a rate with no room within RateWait ErrRateLimited,
 // both with the time worth trying again.
-func (e *Engine) admit(ctx context.Context, key poolKey) (time.Time, error) {
+func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time, error) {
+	if force {
+		return time.Time{}, nil
+	}
 	for {
 		e.mu.Lock()
 		p := e.pool(key)
@@ -763,3 +775,19 @@ func statusOf(e *Error) Status {
 	}
 	return StatusBounced
 }
+
+// DeferUntil wraps err for a Route that holds an item until at, such as a
+// source that sent its warm-up limit for the day: the item comes back
+// deferred with Outcome.NotBefore at.
+func DeferUntil(at time.Time, err error) error {
+	return &deferral{until: at, err: err}
+}
+
+type deferral struct {
+	until time.Time
+	err   error
+}
+
+func (d *deferral) Error() string { return d.err.Error() }
+
+func (d *deferral) Unwrap() error { return d.err }

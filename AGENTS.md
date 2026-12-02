@@ -83,6 +83,8 @@ Instructions for coding agents working on this repository.
 - A `DefaultProviders` entry carries its `Source` and a suffix checked
   with `dig MX` against the provider's domains; the README table and its
   date change with it.
+- `Item.Force` skips only a pause and a rate (`admit`, `acquire`), never
+  the connection limit.
 - Automation and overrides only lower a path below its ceilings
   (`Connections`, `Rate`), never above them. An override needs a reason
   and ends within `MaxOverride`.

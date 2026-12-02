@@ -108,6 +108,11 @@ err := e.Run(ctx)
   them. `Engine.Provider` can name it instead.
 - With `TLSOpportunistic`, a failed handshake is tried once more on the
   same address in clear text.
+- A `Route` error defers the item without a session; wrapped by
+  `DeferUntil`, it sets `Outcome.NotBefore`, such as the next day for a
+  source at its warm-up limit.
+- `Item.Force` sends an item through its path's pause and rate, as a test
+  send asks; the connection limit still applies.
 
 ## Shaping
 

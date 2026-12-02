@@ -227,3 +227,27 @@ func TestRateOverrideOnlyIsRamping(t *testing.T) {
 		t.Errorf("path %+v, want ramping when only the rate is held below its ceiling", p)
 	}
 }
+
+func TestForceSkipsPauseAndRate(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Rate = func(netip.Addr, string) float64 { return 0.1 }
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints", Until: clk.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	it := items(1, "example.com")[0]
+	if out := e.Deliver(t.Context(), it); !errors.Is(out.Err, carrier.ErrPaused) {
+		t.Fatalf("outcome %+v, want the pause", out)
+	}
+	it.Force = true
+	for i := range 2 {
+		if out := e.Deliver(t.Context(), it); out.Status != carrier.StatusDelivered {
+			t.Fatalf("forced item %d: %+v, want delivered through the pause and rate", i, out)
+		}
+	}
+	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 {
+		t.Errorf("path %+v, want still paused with no session kept", p)
+	}
+}
