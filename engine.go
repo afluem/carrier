@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,10 @@ type Outcome struct {
 	// Sessions are the transactions of the attempt, in order, a failed
 	// connection included.
 	Sessions []SessionLog
+	// NotBefore, when set, is the earliest time a deferred item is worth
+	// another attempt: the end of the pause of its path. The queue should
+	// not add its own backoff on top of it.
+	NotBefore time.Time
 }
 
 // Line is one line of a session's trace.
@@ -112,9 +117,13 @@ type SessionLog struct {
 
 // Engine delivers the items of a Queue. Sessions stay open between
 // messages to the same host and address from the same Source, up to
-// MessagesPerSession each, and at most Connections are open at once per
-// Source address and provider. An Engine holds these limits in its
-// process: two Engines sending from the same address each apply their own.
+// MessagesPerSession each. Each path, a Source address and a provider,
+// opens at most its adaptive limit of sessions at once: it starts at
+// InitialConnections, adds one per window of clean deliveries up to
+// Connections, opens one fewer on a connection signal, and pauses then
+// restarts at one on a throttle signal (Classify). An Engine holds this
+// state in its process: two Engines sending from the same address each
+// apply their own.
 type Engine struct {
 	Queue    Queue
 	Resolver Resolver
@@ -128,9 +137,12 @@ type Engine struct {
 	// Provider names the mailbox provider of a recipient domain, the key
 	// of connection limits; nil uses the domain in lower case.
 	Provider func(domain string) string
-	// Connections is the most sessions open at once from source to
+	// Connections is the ceiling of sessions open at once from source to
 	// provider; nil, or a result below 1, means DefaultConnections.
 	Connections func(source netip.Addr, provider string) int
+	// OnTransition, when set, receives each change of a path's state or
+	// limit, outside the Engine's lock.
+	OnTransition func(Transition)
 	// MessagesPerSession is the most transactions one session carries.
 	MessagesPerSession int
 	// IdleTimeout is how long a session waits for the next message.
@@ -156,6 +168,7 @@ type pool struct {
 	open int
 	idle []*conn
 	wake chan struct{}
+	ctl  controller
 }
 
 type conn struct {
@@ -251,6 +264,12 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 		}
 	}
 	out := Outcome{Source: src}
+	key := poolKey{source: src.Addr, provider: e.provider(item.Domain)}
+	if until, ok := e.paused(key); ok {
+		out.Status, out.NotBefore = StatusDeferred, until
+		out.Err = pausedError(until)
+		return out
+	}
 	hosts, err := MailHosts(ctx, e.Resolver, item.Domain)
 	if err != nil {
 		out.Err = asError(err)
@@ -261,7 +280,6 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 	if src.Addr.Is6() && !src.Addr.Is4In6() {
 		network = "ip6"
 	}
-	key := poolKey{source: src.Addr, provider: e.provider(item.Domain)}
 	out.Status = StatusDeferred
 	out.Err = &Error{Stage: bounce.StageConnect, Temporary: true, Session: true, Err: fmt.Errorf("no mail host of %s has an %s address", item.Domain, network)}
 	for _, host := range hosts {
@@ -289,6 +307,10 @@ func (e *Engine) attempt(ctx context.Context, item Item, src Source, key poolKey
 		c, err := e.session(ctx, src, key, host, addr, fresh, out)
 		if err != nil {
 			out.Status, out.Err = StatusDeferred, asError(err)
+			if errors.Is(err, ErrPaused) {
+				out.NotBefore, _ = e.paused(key)
+				return true
+			}
 			return ctx.Err() != nil
 		}
 		l := c.log
@@ -299,16 +321,22 @@ func (e *Engine) attempt(ctx context.Context, item Item, src Source, key poolKey
 		if err == nil {
 			out.Sessions = append(out.Sessions, *l)
 			out.Status, out.Result, out.Err = StatusDelivered, res, nil
+			e.observe(key, true, nil)
 			e.release(key, c, true)
 			return true
 		}
 		se := asError(err)
+		e.observe(key, false, se)
 		l.Err = se
 		out.Sessions = append(out.Sessions, *l)
 		out.Err = se
 		out.Status = statusOf(se)
 		keep := se.Reply.Code != 0 && se.Stage != bounce.StageDATA && se.Stage != bounce.StageMessage && c.s.Reset(ctx) == nil
 		e.release(key, c, keep)
+		if until, ok := e.paused(key); ok && se.Temporary {
+			out.NotBefore = until
+			return true
+		}
 		switch {
 		case !se.Temporary:
 			return true
@@ -329,6 +357,10 @@ func (e *Engine) attempt(ctx context.Context, item Item, src Source, key poolKey
 func (e *Engine) session(ctx context.Context, src Source, key poolKey, host string, addr netip.Addr, fresh bool, out *Outcome) (*conn, error) {
 	c, err := e.acquire(ctx, key, host, addr, fresh)
 	if err != nil {
+		var pe *Error
+		if errors.As(err, &pe) {
+			return nil, pe
+		}
 		return nil, &Error{Stage: bounce.StageConnect, Temporary: true, Err: err}
 	}
 	l := &SessionLog{Source: src.Addr, Host: host, Started: e.now()}
@@ -358,6 +390,7 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 		l.Err, l.Took, l.Remote = se, e.now().Sub(l.Started), se.Reply.Remote
 		c.setLog(nil)
 		out.Sessions = append(out.Sessions, *l)
+		e.observe(key, false, se)
 		if mode != TLSOpportunistic || !errors.Is(err, ErrTLSHandshake) {
 			e.release(key, nil, false)
 			return nil, se
@@ -371,17 +404,19 @@ func (e *Engine) session(ctx context.Context, src Source, key poolKey, host stri
 // open one. A full pool closes an idle session to another address, else
 // waits until a session is released.
 func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh bool) (*conn, error) {
-	limit := DefaultConnections
-	if e.Connections != nil {
-		if n := e.Connections(key.source, key.provider); n > 0 {
-			limit = n
-		}
-	}
+	ceiling := e.ceiling(key)
 	for {
 		var stale []*conn
 		e.mu.Lock()
 		p := e.pool(key)
 		now := e.now()
+		if now.Before(p.ctl.until) {
+			until := p.ctl.until
+			e.mu.Unlock()
+			return nil, pausedError(until)
+		}
+		t, ended := p.ctl.expire(now, ceiling)
+		limit := p.ctl.current(ceiling)
 		kept := p.idle[:0]
 		for _, c := range p.idle {
 			if now.Sub(c.used) >= e.idleTimeout() {
@@ -413,6 +448,9 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		}
 		wake := p.wake
 		e.mu.Unlock()
+		if ended {
+			e.emit(key, t)
+		}
 		for _, c := range stale {
 			_ = c.s.Close()
 		}
@@ -431,9 +469,10 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 // messages left, else closed. A nil c gives back the slot of a failed
 // connection.
 func (e *Engine) release(key poolKey, c *conn, keep bool) {
+	ceiling := e.ceiling(key)
 	e.mu.Lock()
 	p := e.pool(key)
-	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession())
+	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession() && p.open <= p.ctl.current(ceiling) && !e.now().Before(p.ctl.until))
 	if c != nil && !closing {
 		c.used = e.now()
 		p.idle = append(p.idle, c)
@@ -446,6 +485,88 @@ func (e *Engine) release(key poolKey, c *conn, keep bool) {
 	if closing {
 		_ = c.s.Close()
 	}
+}
+
+func (e *Engine) ceiling(key poolKey) int {
+	if e.Connections != nil {
+		if n := e.Connections(key.source, key.provider); n > 0 {
+			return n
+		}
+	}
+	return DefaultConnections
+}
+
+// observe feeds the result of a transaction or a failed connection to the
+// path's controller and wakes the sessions waiting for it.
+func (e *Engine) observe(key poolKey, delivered bool, err *Error) {
+	ceiling := e.ceiling(key)
+	e.mu.Lock()
+	p := e.pool(key)
+	t, changed := p.ctl.observe(e.now(), ceiling, delivered, err)
+	if changed {
+		close(p.wake)
+		p.wake = make(chan struct{})
+	}
+	e.mu.Unlock()
+	if changed {
+		e.emit(key, t)
+	}
+}
+
+func (e *Engine) paused(key poolKey) (time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, ok := e.pools[key]
+	if !ok || !e.now().Before(p.ctl.until) {
+		return time.Time{}, false
+	}
+	return p.ctl.until, true
+}
+
+func (e *Engine) emit(key poolKey, t Transition) {
+	if e.OnTransition == nil {
+		return
+	}
+	t.Source, t.Provider = key.source, key.provider
+	e.OnTransition(t)
+}
+
+// Paths returns the shaping state of every path the Engine has used,
+// ordered by source address and provider.
+func (e *Engine) Paths() []PathStatus {
+	e.mu.Lock()
+	keys := make([]poolKey, 0, len(e.pools))
+	for k := range e.pools {
+		keys = append(keys, k)
+	}
+	e.mu.Unlock()
+	slices.SortFunc(keys, func(a, b poolKey) int {
+		if c := a.source.Compare(b.source); c != 0 {
+			return c
+		}
+		return strings.Compare(a.provider, b.provider)
+	})
+	out := make([]PathStatus, 0, len(keys))
+	now := e.now()
+	for _, k := range keys {
+		ceiling := e.ceiling(k)
+		e.mu.Lock()
+		p := e.pools[k]
+		st := PathStatus{
+			Source: k.source, Provider: k.provider, State: p.ctl.state(now, ceiling),
+			Limit: p.ctl.current(ceiling), Ceiling: ceiling, Open: p.open, Idle: len(p.idle), Last: p.ctl.last,
+		}
+		if st.State == StatePaused {
+			st.Until = p.ctl.until
+		}
+		e.mu.Unlock()
+		out = append(out, st)
+	}
+	return out
+}
+
+func pausedError(until time.Time) *Error {
+	return &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w until %s", ErrPaused, until.UTC().Format(time.RFC3339))}
 }
 
 func (e *Engine) pool(key poolKey) *pool {

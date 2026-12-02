@@ -1,0 +1,330 @@
+package carrier_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/afluem/bounce"
+
+	"github.com/afluem/carrier"
+)
+
+func replyErr(stage bounce.Stage, code int, text string) *carrier.Error {
+	e := carrier.Refuse(stage, code, text)
+	e.Reply.Remote = "192.0.2.1:25"
+	return e
+}
+
+func TestClassify(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   *carrier.Error
+		class carrier.Class
+		scope carrier.Scope
+		pause time.Duration
+		rule  string
+	}{
+		{"delivered", nil, carrier.ClassNone, "", 0, ""},
+		{"gmail rate by IP", replyErr(bounce.StageRCPT, 421, "4.7.28 Gmail has detected an unusual rate of unsolicited mail originating from your IP address."), carrier.ClassThrottle, carrier.ScopeIP, 10 * time.Minute, "gmail-rate"},
+		{"gmail rate by DKIM domain", replyErr(bounce.StageMessage, 421, "4.7.28 Gmail has detected an unusual rate of unsolicited mail containing one of your URL or DKIM domain."), carrier.ClassThrottle, carrier.ScopeDomain, 10 * time.Minute, "gmail-rate"},
+		{"gmail rate at the greeting", replyErr(bounce.StageConnect, 421, "4.7.28 unusual rate"), carrier.ClassThrottle, carrier.ScopeIP, 10 * time.Minute, "gmail-rate"},
+		{"gmail authentication", replyErr(bounce.StageMessage, 421, "4.7.26 This mail has been rate limited because it is unauthenticated."), carrier.ClassAuthentication, carrier.ScopeDomain, 0, "gmail-authentication"},
+		{"recipient too fast", replyErr(bounce.StageRCPT, 450, "4.2.1 The user you are trying to contact is receiving mail too quickly."), carrier.ClassRecipient, carrier.ScopeRecipient, 0, "recipient-rate"},
+		{"yahoo TSS04", replyErr(bounce.StageRCPT, 421, "4.7.0 [TSS04] Messages from 192.0.2.10 temporarily deferred due to unexpected volume or user complaints"), carrier.ClassThrottle, carrier.ScopeIP, 2 * time.Hour, "yahoo-tss04"},
+		{"outlook connections", replyErr(bounce.StageConnect, 451, "4.7.652 The mail server [192.0.2.10] has exceeded the maximum number of connections."), carrier.ClassConnection, carrier.ScopeIP, 0, "outlook-connections"},
+		{"outlook reputation", replyErr(bounce.StageRCPT, 451, "4.7.650 The mail server [192.0.2.10] has been temporarily rate limited due to IP reputation."), carrier.ClassThrottle, carrier.ScopeIP, time.Hour, "outlook-reputation"},
+		{"orange connections", replyErr(bounce.StageConnect, 421, "mwinf5c10 ME Trop de connexions, veuillez verifier votre configuration. Too many connections, slow down. OFR004_104"), carrier.ClassConnection, carrier.ScopeIP, 0, "orange-connections"},
+		{"orange suspended", replyErr(bounce.StageConnect, 421, "Service refuse. Veuillez essayer plus tard. Service refused, please try later. OFR_999"), carrier.ClassThrottle, carrier.ScopeIP, 2 * time.Hour, "orange-suspended"},
+		{"unnamed greeting", replyErr(bounce.StageConnect, 421, "4.3.2 Service not available"), carrier.ClassConnection, carrier.ScopeIP, 0, "greeting"},
+		{"unnamed deferral", replyErr(bounce.StageRCPT, 451, "4.3.0 Temporary lookup failure"), carrier.ClassDeferral, carrier.ScopeIP, 0, "deferral"},
+		{"permanent", replyErr(bounce.StageRCPT, 550, "5.7.1 [S3150] Unfortunately, messages from 192.0.2.10 weren't sent."), carrier.ClassNone, "", 0, ""},
+		{"connect refused", &carrier.Error{Stage: bounce.StageConnect, Reply: carrier.Reply{Remote: "192.0.2.1:25"}, Temporary: true, Session: true, Err: errors.New("connection refused")}, carrier.ClassConnection, carrier.ScopeIP, 0, "connect"},
+		{"TLS handshake", &carrier.Error{Stage: bounce.StageHELO, Reply: carrier.Reply{Remote: "192.0.2.1:25"}, Temporary: true, Session: true, Err: carrier.ErrTLSHandshake}, carrier.ClassNone, "", 0, ""},
+		{"dropped at MAIL", &carrier.Error{Stage: bounce.StageMAIL, Reply: carrier.Reply{Remote: "192.0.2.1:25"}, Temporary: true, Session: true, Err: errors.New("EOF")}, carrier.ClassNone, "", 0, ""},
+		{"DNS failure", &carrier.Error{Stage: bounce.StageConnect, Temporary: true, Err: errors.New("i/o timeout")}, carrier.ClassNone, "", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := carrier.Classify(tc.err)
+			if got.Class != tc.class || got.Scope != tc.scope || got.Pause != tc.pause || got.Rule != tc.rule {
+				t.Errorf("Classify = %+v, want class %q scope %q pause %v rule %q", got, tc.class, tc.scope, tc.pause, tc.rule)
+			}
+			if got.Rule != "" && got.Source == "" {
+				t.Errorf("rule %q has no source", got.Rule)
+			}
+		})
+	}
+}
+
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newClock() *clock { return &clock{now: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)} }
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type transitions struct {
+	mu   sync.Mutex
+	list []carrier.Transition
+}
+
+func (r *transitions) add(t carrier.Transition) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.list = append(r.list, t)
+}
+
+func (r *transitions) all() []carrier.Transition {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]carrier.Transition(nil), r.list...)
+}
+
+func path(t *testing.T, e *carrier.Engine) carrier.PathStatus {
+	t.Helper()
+	paths := e.Paths()
+	if len(paths) != 1 {
+		t.Fatalf("Paths = %+v, want one path", paths)
+	}
+	return paths[0]
+}
+
+func TestThrottlePausesAndRamps(t *testing.T) {
+	var throttled sync.Mutex
+	throttle := true
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			throttled.Lock()
+			defer throttled.Unlock()
+			if throttle && strings.HasPrefix(line, "RCPT") {
+				throttle = false
+				return "421 4.7.28 Gmail has detected an unusual rate of unsolicited mail originating from your IP address."
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Connections = func(netip.Addr, string) int { return 3 }
+
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Status != carrier.StatusDeferred || !out.NotBefore.Equal(clk.Now().Add(10*time.Minute)) {
+		t.Fatalf("outcome %+v, want a deferral until the pause ends", out)
+	}
+	if p := path(t, e); p.State != carrier.StatePaused || p.Limit != 1 || p.Last.Rule != "gmail-rate" {
+		t.Errorf("path %+v, want paused at one connection by gmail-rate", p)
+	}
+
+	conns := mx.connections()
+	clk.Add(9 * time.Minute)
+	working := e.Resolver
+	e.Resolver = resolver{mxErr: errors.New("the pause must not look up DNS")}
+	out = e.Deliver(t.Context(), items(1, "example.com")[0])
+	e.Resolver = working
+	if !errors.Is(out.Err, carrier.ErrPaused) || len(out.Sessions) != 0 || mx.connections() != conns {
+		t.Errorf("outcome %+v during the pause, want ErrPaused without a session", out)
+	}
+
+	clk.Add(time.Minute)
+	for i := range 3 {
+		if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+			t.Fatalf("delivery %d after the pause: %+v", i, out)
+		}
+	}
+	if p := path(t, e); p.State != carrier.StateNormal || p.Limit != 3 {
+		t.Errorf("path %+v, want normal at the ceiling after 1+2 clean deliveries", p)
+	}
+	var got []string
+	for _, tr := range rec.all() {
+		got = append(got, fmt.Sprintf("%s->%s %d->%d %s", tr.From, tr.To, tr.Limit, tr.NewLimit, tr.Signal.Rule))
+		if tr.Provider != "example.com" {
+			t.Errorf("transition %+v names provider %q", tr, tr.Provider)
+		}
+	}
+	want := []string{"normal->paused 3->1 gmail-rate", "paused->ramping 1->1 ", "ramping->ramping 1->2 ", "ramping->normal 2->3 "}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("transitions\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestPathStartsBelowCeilingAndRamps(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Connections = func(netip.Addr, string) int { return 8 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.Limit != carrier.InitialConnections || p.State != carrier.StateRamping || p.Ceiling != 8 {
+		t.Fatalf("path %+v, want ramping at %d under 8", p, carrier.InitialConnections)
+	}
+	for range 5 + 6 + 7 {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	if p := path(t, e); p.Limit != 8 || p.State != carrier.StateNormal {
+		t.Errorf("path %+v, want normal at 8 after a window per step", p)
+	}
+}
+
+func TestConnectionSignalLowersLimit(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.greeting = "421 4.7.652 The mail server has exceeded the maximum number of connections."
+	})
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.OnTransition = rec.add
+	for range 6 {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	if p := path(t, e); p.Limit != 1 || p.State != carrier.StateRamping || p.Last.Rule != "outlook-connections" {
+		t.Errorf("path %+v, want the limit down to one by outlook-connections", p)
+	}
+	if n := len(rec.all()); n != 4 {
+		t.Errorf("%d transitions, want 4 (5 to 1, then no change at 1)", n)
+	}
+}
+
+func TestDeferralWindow(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "451 4.3.0 Temporary lookup failure"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	for range carrier.DeferralMinAttempts - 1 {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	if p := path(t, e); p.Limit != carrier.InitialConnections {
+		t.Fatalf("path %+v, want no change below the window's minimum attempts", p)
+	}
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.Limit != carrier.InitialConnections-1 || p.Last.Rule != "deferral" {
+		t.Errorf("path %+v, want one fewer connection once the window fills", p)
+	}
+}
+
+func TestDeferralWindowExpires(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "451 4.3.0 Temporary lookup failure"
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	for range carrier.DeferralMinAttempts - 1 {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	clk.Add(carrier.DeferralWindow)
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.Limit != carrier.InitialConnections {
+		t.Errorf("path %+v, want the deferrals of an older window forgotten", p)
+	}
+}
+
+func TestRecipientSignalKeepsPath(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "450 4.2.1 The user you are trying to contact is receiving mail too quickly."
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	for range 30 {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	if p := path(t, e); p.State == carrier.StatePaused || p.Limit != carrier.InitialConnections {
+		t.Errorf("path %+v, want a recipient limit to leave the path alone", p)
+	}
+}
+
+func TestLimitClosesSessionsAbove(t *testing.T) {
+	var mu sync.Mutex
+	refuse := false
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			mu.Lock()
+			defer mu.Unlock()
+			if refuse && strings.HasPrefix(line, "RCPT") {
+				return "451 4.7.652 too many connections"
+			}
+			return ""
+		}
+	})
+	q := &memQueue{items: items(20, "example.com")}
+	e := engine(mx, q)
+	e.MessagesPerSession = 100
+	if _, err := e.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); p.Idle < 2 {
+		t.Fatalf("path %+v, want several idle sessions", p)
+	}
+	mu.Lock()
+	refuse = true
+	mu.Unlock()
+	for range 4 {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	if p := path(t, e); p.Open > p.Limit {
+		t.Errorf("path %+v, want no more sessions open than the limit", p)
+	}
+}
+
+func TestPausedPathStopsWaiters(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "421 4.7.0 [TSS04] Messages from 192.0.2.10 temporarily deferred"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Connections = func(netip.Addr, string) int { return 1 }
+	e.Resolver = resolver{
+		mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 20}}},
+		ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	outs := make([]carrier.Outcome, 5)
+	for i := range outs {
+		wg.Go(func() { outs[i] = e.Deliver(ctx, items(1, "example.com")[0]) })
+	}
+	wg.Wait()
+	for i, out := range outs {
+		if out.Status != carrier.StatusDeferred || out.NotBefore.IsZero() {
+			t.Errorf("item %d: %+v, want a deferral until the pause ends", i, out)
+		}
+	}
+	if mx.count("RCPT") != 1 {
+		t.Errorf("RCPT sent %d times, want 1: the pause stops the waiting items and the next host", mx.count("RCPT"))
+	}
+}

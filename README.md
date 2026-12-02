@@ -87,21 +87,45 @@ err := e.Run(ctx)
   `IdleTimeout` (30s) between them. A refused message (at DATA or after
   it) closes its session; a reused session that the server dropped is
   replaced once.
-- At most `Connections` (5) sessions are open per `Source.Addr` and
-  provider; a full pool closes an idle session to another host before
-  opening one.
+- Each path, a `Source.Addr` and a provider, opens at most its adaptive
+  limit of sessions; a full pool closes an idle session to another host
+  before opening one.
 - With `TLSOpportunistic`, a failed handshake is tried once more on the
   same address in clear text.
 
+## Shaping
+
+`Classify` reads a failure for its path: the enhanced status code first,
+then provider tokens in the reply text (`[TSS04]`, `OFR_999`), so a
+reworded reply keeps its class. Each rule names its source: the
+receiver's documentation, "practice" (what other MTAs ship) or
+"proposal".
+
+| Class | Examples | What the path does |
+|---|---|---|
+| `throttle` | Gmail `4.7.28`, Yahoo `[TSS04]`, Outlook `4.7.650` | pauses (10 minutes for Gmail, as Google documents; 2 hours for Yahoo and Orange; 1 hour for Outlook), then restarts at one connection |
+| `connection` | Outlook `4.7.652`, Orange `OFR004_104`, a 4xx greeting, a refused connect | one fewer connection |
+| `deferral` | any other 4xx | one fewer connection once 20 transactions in 5 minutes are at least half deferred |
+| `recipient` | `4.2.1`, `4.2.2` | nothing: the limit is the recipient's |
+| `authentication` | Gmail `4.7.26` and the like | nothing: SPF, DKIM or DMARC needs fixing |
+
+A path starts at `InitialConnections` (5, as Postfix) under its ceiling
+(`Connections`) and adds one connection after as many clean deliveries as
+its limit. A paused path opens no session; its items come back deferred
+with `ErrPaused` and `Outcome.NotBefore`, the end of the pause, so the
+queue does not stack its own backoff on top. `Engine.Paths` returns each
+path's state, limit, ceiling, open and idle sessions, pause end and last
+signal; `OnTransition` receives each change, for events and reports.
 The limits live in the Engine's process: two Engines sending from the same
 address each apply their own. Scheduling of deferred items, retries and
 expiry belong to the `Queue`.
 
 ## Status
 
-Before 1.0. Planned next: backoff per sending address and provider on
-rate-limit replies, a PostgreSQL `Queue`, MTA-STS and DANE policies, and
-TLS reporting counters.
+Before 1.0. Planned next: a rate limit per path, pauses shared across
+nodes for replies that name the sending domain, a provider table that
+groups MX hosts, a PostgreSQL `Queue`, MTA-STS and DANE policies, and TLS
+reporting counters.
 
 ## License
 
