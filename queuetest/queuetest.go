@@ -1,0 +1,171 @@
+// Package queuetest checks that a carrier.Queue keeps the contract the
+// Engine relies on. A Queue implementation runs it from its own tests:
+//
+//	func TestQueue(t *testing.T) {
+//		queuetest.Run(t, func(t *testing.T) queuetest.Harness {
+//			q := newQueue(t)
+//			return queuetest.Harness{Queue: q, Add: q.add}
+//		})
+//	}
+package queuetest
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/afluem/carrier"
+)
+
+// Harness is one empty Queue under test and the way to fill it.
+type Harness struct {
+	Queue carrier.Queue
+	// Add stores item, due now, and returns the ID the queue gave it.
+	Add func(ctx context.Context, item carrier.Item) (string, error)
+}
+
+// Run checks the contract on a new Harness from open for each subtest:
+// Claim hands out at most max due items and never one item to two
+// claimers; an item comes back as it was added; a delivered or bounced
+// item is never claimed again; a deferred item is claimed again from its
+// Outcome.NotBefore, not before.
+func Run(t *testing.T, open func(t *testing.T) Harness) {
+	t.Run("empty", func(t *testing.T) {
+		h := open(t)
+		if got := claim(t, h, 10); len(got) != 0 {
+			t.Errorf("Claim on an empty queue = %d items", len(got))
+		}
+	})
+	t.Run("at most max", func(t *testing.T) {
+		h := open(t)
+		add(t, h, 3)
+		if got := claim(t, h, 2); len(got) != 2 {
+			t.Fatalf("Claim(2) of 3 = %d items", len(got))
+		}
+		if got := claim(t, h, 2); len(got) != 1 {
+			t.Fatalf("second Claim(2) = %d items, want the one left", len(got))
+		}
+		if got := claim(t, h, 2); len(got) != 0 {
+			t.Errorf("third Claim(2) = %d items, want none while the others are claimed", len(got))
+		}
+	})
+	t.Run("round trip", func(t *testing.T) {
+		h := open(t)
+		want := add(t, h, 1)[0]
+		got := claim(t, h, 1)
+		if len(got) != 1 || got[0].ID != want.ID || got[0].Domain != want.Domain || got[0].Message.From != want.Message.From ||
+			!slices.Equal(got[0].Message.To, want.Message.To) || string(got[0].Message.Raw) != string(want.Message.Raw) {
+			t.Errorf("Claim = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("claimed once", func(t *testing.T) {
+		h := open(t)
+		add(t, h, 40)
+		var mu sync.Mutex
+		seen := map[string]int{}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for {
+					got, err := h.Queue.Claim(t.Context(), 3)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if len(got) == 0 {
+						return
+					}
+					mu.Lock()
+					for _, it := range got {
+						seen[it.ID]++
+					}
+					mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+		for id, n := range seen {
+			if n != 1 {
+				t.Errorf("item %s claimed %d times", id, n)
+			}
+		}
+		if len(seen) != 40 {
+			t.Errorf("claimed %d distinct items, want 40", len(seen))
+		}
+	})
+	for _, status := range []carrier.Status{carrier.StatusDelivered, carrier.StatusBounced} {
+		t.Run(string(status)+" ends", func(t *testing.T) {
+			h := open(t)
+			add(t, h, 1)
+			it := claim(t, h, 1)[0]
+			record(t, h, it, carrier.Outcome{Status: status, NotBefore: time.Now().Add(-time.Minute)})
+			if got := claim(t, h, 1); len(got) != 0 {
+				t.Errorf("Claim after %s = %+v", status, got)
+			}
+		})
+	}
+	t.Run("deferred waits for NotBefore", func(t *testing.T) {
+		h := open(t)
+		add(t, h, 1)
+		it := claim(t, h, 1)[0]
+		record(t, h, it, deferred(time.Now().Add(time.Hour)))
+		if got := claim(t, h, 1); len(got) != 0 {
+			t.Errorf("Claim before NotBefore = %+v", got)
+		}
+	})
+	t.Run("deferred due again", func(t *testing.T) {
+		h := open(t)
+		add(t, h, 1)
+		it := claim(t, h, 1)[0]
+		record(t, h, it, deferred(time.Now().Add(-time.Minute)))
+		if got := claim(t, h, 1); len(got) != 1 || got[0].ID != it.ID {
+			t.Errorf("Claim after NotBefore = %+v, want %s again", got, it.ID)
+		}
+	})
+}
+
+func deferred(at time.Time) carrier.Outcome {
+	return carrier.Outcome{
+		Status:    carrier.StatusDeferred,
+		Err:       &carrier.Error{Temporary: true, Err: carrier.ErrPaused},
+		NotBefore: at,
+	}
+}
+
+func add(t *testing.T, h Harness, n int) []carrier.Item {
+	t.Helper()
+	items := make([]carrier.Item, n)
+	for i := range items {
+		it := carrier.Item{Domain: "example.com", Message: carrier.Message{
+			From: "sender@example.org",
+			To:   []string{fmt.Sprintf("user%d@example.com", i)},
+			Raw:  fmt.Appendf(nil, "Subject: %d\r\n\r\nbody\r\n", i),
+		}}
+		id, err := h.Add(t.Context(), it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		it.ID = id
+		items[i] = it
+	}
+	return items
+}
+
+func claim(t *testing.T, h Harness, n int) []carrier.Item {
+	t.Helper()
+	got, err := h.Queue.Claim(t.Context(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func record(t *testing.T, h Harness, it carrier.Item, out carrier.Outcome) {
+	t.Helper()
+	if err := h.Queue.Record(t.Context(), it, out); err != nil {
+		t.Fatal(err)
+	}
+}

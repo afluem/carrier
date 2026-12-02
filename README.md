@@ -63,7 +63,19 @@ What a session does:
 
 `Engine` drives a `Queue` the caller implements: `Claim` hands out due
 items, `Record` stores each `Outcome` (delivered, bounced or deferred,
-with every session's trace).
+with every session's trace, `NotBefore` and the shaping `Signal`). A
+deferred item is due again at `NotBefore` when set; a delivered or bounced
+one never again. `queuetest.Run` checks an implementation against this
+contract:
+
+```go
+func TestQueue(t *testing.T) {
+	queuetest.Run(t, func(t *testing.T) queuetest.Harness {
+		q := newQueue(t) // an empty queue
+		return queuetest.Harness{Queue: q, Add: q.add}
+	})
+}
+```
 
 ```go
 e := &carrier.Engine{
@@ -139,7 +151,9 @@ after, the signal, and the actor and override behind it, for events and
 reports.
 The limits live in the Engine's process: two Engines sending from the same
 address each apply their own. Scheduling of deferred items, retries and
-expiry belong to the `Queue`.
+expiry belong to the `Queue`, and so does a signal with `ScopeDomain`
+(Gmail naming the sending DKIM domain): `Outcome.Signal` hands it over,
+and only the queue can hold that domain's items on every path and node.
 
 ## Providers
 
@@ -164,9 +178,8 @@ else `Engine.MessagesPerSession`.
 
 ## Status
 
-Before 1.0. Planned next: pauses shared across nodes for replies that
-name the sending domain, a PostgreSQL `Queue`, MTA-STS and DANE policies,
-and TLS reporting counters.
+Before 1.0. Planned next: a snapshot of the path state that survives a
+restart, MTA-STS and DANE policies, and TLS reporting counters.
 
 ## License
 

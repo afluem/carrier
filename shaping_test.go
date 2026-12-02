@@ -344,3 +344,23 @@ func TestPauseClosesOpenSession(t *testing.T) {
 		t.Errorf("path %+v, QUIT %d; want the session closed when the path pauses", p, mx.count("QUIT"))
 	}
 }
+
+func TestOutcomeSignal(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "451 4.7.28 unusual rate of mail sent by your DKIM domain"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Signal.Class != carrier.ClassThrottle || out.Signal.Scope != carrier.ScopeDomain || out.Signal.Rule != "gmail-rate" {
+		t.Fatalf("signal %+v, want a domain-scope throttle for the queue", out.Signal)
+	}
+	out = e.Deliver(t.Context(), items(1, "example.com")[0])
+	if !errors.Is(out.Err, carrier.ErrPaused) || out.Signal.Class != carrier.ClassNone {
+		t.Errorf("outcome %+v, want no signal while the path is paused", out)
+	}
+}

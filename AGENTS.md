@@ -40,6 +40,10 @@ Instructions for coding agents working on this repository.
 - `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
   `Engine.Override`, `CancelOverride`, `Overrides`, and `limits`, what a
   path may do at one moment.
+- `queuetest/`: `Run`, the conformance suite of the `Queue` contract,
+  and `Harness`; `queuetest_test.go` runs it on an in-memory reference
+  queue. A change to the contract in `Queue`'s doc changes the suite in
+  the same commit.
 - `fakemx_test.go`: `fakeMX`, a scripted SMTP server on 127.0.0.1 whose
   `reply` hook answers any command line (or `.` for the end of data) and
   can `hang`, `drop` (close after each message) and `breakTLS`; it
@@ -82,7 +86,8 @@ Instructions for coding agents working on this repository.
   real time while the fake clock stands still. Use a rate whose interval
   exceeds `RateWait`, or the real clock.
 - Engine limits are per process; anything shared between processes
-  belongs to the `Queue` or the caller.
+  belongs to the `Queue` or the caller. `Outcome.Signal` is how a
+  domain-scope signal reaches it.
 - Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)
   and talk only to `fakeMX` on 127.0.0.1.
 - Doc comments on exported identifiers; no other code comments.

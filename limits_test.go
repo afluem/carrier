@@ -24,7 +24,7 @@ func TestRateDefersPastTheWait(t *testing.T) {
 		t.Fatalf("first item: %+v", out)
 	}
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
-	if !errors.Is(out.Err, carrier.ErrRateLimited) || !out.NotBefore.Equal(clk.Now().Add(10*time.Second)) || len(out.Sessions) != 0 {
+	if !errors.Is(out.Err, carrier.ErrRateLimited) || !out.NotBefore.Equal(clk.Now().Add(10*time.Second)) || len(out.Sessions) != 0 || out.Signal.Class != carrier.ClassNone {
 		t.Fatalf("second item: %+v, want ErrRateLimited until 10s later without a session", out)
 	}
 	clk.Add(10 * time.Second)

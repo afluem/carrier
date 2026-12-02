@@ -45,12 +45,16 @@ type Item struct {
 	Message Message
 }
 
-// Queue holds the items an Engine delivers.
+// Queue holds the items an Engine delivers. Package queuetest checks an
+// implementation against this contract.
 type Queue interface {
 	// Claim takes up to max items that are due and keeps other claimers
 	// from taking them until Record or the queue's lease runs out.
 	Claim(ctx context.Context, max int) ([]Item, error)
 	// Record stores the outcome of an item's attempt and ends its claim.
+	// A delivered or bounced item is never claimed again; a deferred item
+	// is due again at Outcome.NotBefore when set, else when the queue's
+	// own backoff says.
 	Record(ctx context.Context, item Item, out Outcome) error
 }
 
@@ -85,6 +89,10 @@ type Outcome struct {
 	// another attempt: the end of the pause of its path. The queue should
 	// not add its own backoff on top of it.
 	NotBefore time.Time
+	// Signal is Err classified for shaping; a pause or rate the path
+	// already applied is ClassNone. A signal with ScopeDomain limits the
+	// sending domain on every path, which only the queue sees whole.
+	Signal Signal
 }
 
 // Line is one line of a session's trace.
@@ -274,6 +282,12 @@ func (e *Engine) Close() {
 // turn until a server answers for the message. A failure of the session
 // tries the next address; a reply to the message decides.
 func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
+	out := e.deliver(ctx, item)
+	out.Signal = Classify(out.Err)
+	return out
+}
+
+func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	var src Source
 	if e.Route != nil {
 		var err error
