@@ -3,6 +3,7 @@ package spoolqueue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -186,6 +187,54 @@ func TestOpenCleansWhatACrashLeft(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("files after Open = %v, want %v", got, want)
+	}
+}
+
+func TestOpenReadsManyFilesAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	const n = 2000
+	for i := range n {
+		name := fmt.Sprintf("i%05d", i)
+		body := fmt.Sprintf("{\"version\":1,\"domain\":\"d%d.example\",\"to\":[\"a@d%d.example\"],\"created\":%q,\"due\":%q}\nx\r\n",
+			i%7, i%7, base.Format(time.RFC3339Nano), base.Add(-time.Duration(i)*time.Second).Format(time.RFC3339Nano))
+		switch i % 100 {
+		case 1:
+			name, body = tmpPrefix+name, "half"
+		case 2:
+			body = "{not json\nx"
+		}
+		if !strings.HasPrefix(name, tmpPrefix) {
+			name += ext
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := open(t, dir)
+	q.Now = func() time.Time { return base }
+	q.PerDomain = -1
+	if want := n - 2*n/100; q.Len() != want {
+		t.Fatalf("Len = %d, want %d: every item but the temporary and the unreadable", q.Len(), want)
+	}
+	corrupt, tmp := 0, 0
+	for _, f := range files(t, dir) {
+		switch {
+		case strings.HasSuffix(f, badExt):
+			corrupt++
+		case strings.HasPrefix(f, tmpPrefix):
+			tmp++
+		}
+	}
+	if corrupt != n/100 || tmp != 0 {
+		t.Errorf("%d files set aside and %d temporary left, want %d and 0", corrupt, tmp, n/100)
+	}
+	got := claim(t, q, 5)
+	want := []string{"i01999", "i01998", "i01997", "i01996", "i01995"}
+	for i, it := range got {
+		if it.ID != want[i] {
+			t.Fatalf("Claim after Open = %v at %d, want the items due longest first %v", it.ID, i, want)
+		}
 	}
 }
 

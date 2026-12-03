@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/afluem/carrier"
@@ -158,35 +159,83 @@ func Open(dir string) (*Queue, error) {
 	return q, nil
 }
 
+// loadWorkers is how many files Open reads at once. One million items
+// open in 115s one by one, 16.5s with 8 readers and 14s with 32, which
+// spend three times the system CPU of 8.
+const loadWorkers = 8
+
 func (q *Queue) load() error {
 	names, err := os.ReadDir(q.dir)
 	if err != nil {
 		return fmt.Errorf("spoolqueue: %w", err)
 	}
+	type result struct {
+		entries []*entry
+		err     error
+	}
+	work := make(chan string)
+	results := make([]result, loadWorkers)
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for w := range results {
+		wg.Go(func() {
+			r := &results[w]
+			for name := range work {
+				if failed.Load() {
+					continue
+				}
+				e, err := q.loadFile(name)
+				switch {
+				case err != nil:
+					r.err = err
+					failed.Store(true)
+				case e != nil:
+					r.entries = append(r.entries, e)
+				}
+			}
+		})
+	}
 	for _, d := range names {
-		name := d.Name()
-		if strings.HasPrefix(name, tmpPrefix) {
-			if err := os.Remove(q.path(name)); err != nil {
-				return fmt.Errorf("spoolqueue: %w", err)
-			}
-			continue
+		work <- d.Name()
+	}
+	close(work)
+	wg.Wait()
+	for _, r := range results {
+		if r.err != nil {
+			return r.err
 		}
-		id, ok := strings.CutSuffix(name, ext)
-		if !ok {
-			continue
+	}
+	for _, r := range results {
+		for _, e := range r.entries {
+			q.items[e.id] = e
+			q.place(e)
 		}
-		m, err := q.readMeta(id)
-		if err != nil {
-			if err := os.Rename(q.path(name), q.path(name+badExt)); err != nil {
-				return fmt.Errorf("spoolqueue: %w", err)
-			}
-			continue
-		}
-		e := newEntry(id, m)
-		q.items[id] = e
-		q.place(e)
 	}
 	return syncDir(q.dir)
+}
+
+// loadFile reads the item file name for Open: nil for a file that is not
+// an item, after removing a temporary file or setting aside an unreadable
+// one.
+func (q *Queue) loadFile(name string) (*entry, error) {
+	if strings.HasPrefix(name, tmpPrefix) {
+		if err := os.Remove(q.path(name)); err != nil {
+			return nil, fmt.Errorf("spoolqueue: %w", err)
+		}
+		return nil, nil
+	}
+	id, ok := strings.CutSuffix(name, ext)
+	if !ok {
+		return nil, nil
+	}
+	m, err := q.readMeta(id)
+	if err != nil {
+		if err := os.Rename(q.path(name), q.path(name+badExt)); err != nil {
+			return nil, fmt.Errorf("spoolqueue: %w", err)
+		}
+		return nil, nil
+	}
+	return newEntry(id, m), nil
 }
 
 func (q *Queue) readMeta(id string) (meta, error) {

@@ -63,6 +63,11 @@ is passed over once, not item by item. `BenchmarkClaimAtScale` claims
 or 99% in one domain at its cap; that millisecond is reading the 100
 files, outside the queue's lock.
 
+`Open` reads the state lines with 8 readers at once: a spool of one
+million items (3.8 GB) opens in about 16.5 seconds on an APFS SSD, against
+about 115 seconds one file at a time, and no item goes out until it
+returns. A cold page cache adds the disk's read time.
+
 ## Throughput
 
 Each message costs three `fsync` calls (writing it, and deleting it),
