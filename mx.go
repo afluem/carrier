@@ -49,7 +49,7 @@ func mailHosts(ctx context.Context, r Resolver, domain string, shuffle func(n in
 		}
 		hosts := make([]string, 0, len(mxs))
 		for _, mx := range mxs {
-			if h := strings.TrimSuffix(mx.Host, "."); h != "" {
+			if h := strings.TrimSuffix(mx.Host, "."); h != "" && !strings.HasPrefix(h, ".") && !strings.HasSuffix(h, ".") {
 				hosts = append(hosts, h)
 			}
 		}

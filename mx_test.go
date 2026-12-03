@@ -35,6 +35,16 @@ func TestMailHostsByPreference(t *testing.T) {
 	}
 }
 
+func TestMailHostsSkipsInvalidNames(t *testing.T) {
+	r := carriertest.Resolver{MX: map[string][]*net.MX{"example.com": {
+		{Host: "..", Pref: 10}, {Host: ".mx.example.com", Pref: 10}, {Host: ".", Pref: 10}, {Host: "mx.example.com.", Pref: 20},
+	}}}
+	hosts, err := carrier.MailHosts(t.Context(), r, "example.com")
+	if err != nil || len(hosts) != 1 || hosts[0] != "mx.example.com" {
+		t.Errorf("hosts %q, %v; want only the valid name", hosts, err)
+	}
+}
+
 func TestMailHostsWithoutMX(t *testing.T) {
 	r := carriertest.Resolver{IP: map[string][]netip.Addr{"example.net": {netip.MustParseAddr("192.0.2.1")}}}
 	hosts, err := carrier.MailHosts(t.Context(), r, "example.net")

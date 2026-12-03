@@ -39,19 +39,20 @@ var ErrPolicyHosts = errors.New("carrier: no mail host matches the enforced TLS 
 func (p *TLSPolicy) enforced() bool { return p != nil && p.Enforce }
 
 // Matches reports whether host is one of the policy's MX patterns,
-// compared without case and a trailing dot.
+// compared without case and a trailing dot. A "*" anywhere but in a
+// leading "*." label, or a pattern with no name, matches nothing.
 func (p *TLSPolicy) Matches(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	for _, pattern := range p.MX {
-		pattern = strings.ToLower(strings.TrimSuffix(pattern, "."))
+		pattern = strings.ToLower(pattern)
 		if suffix, ok := strings.CutPrefix(pattern, "*."); ok {
 			label, rest, found := strings.Cut(host, ".")
-			if found && label != "" && rest == suffix {
+			if suffix = strings.TrimSuffix(suffix, "."); suffix != "" && found && label != "" && rest == suffix {
 				return true
 			}
 			continue
 		}
-		if host == pattern {
+		if pattern = strings.TrimSuffix(pattern, "."); pattern != "" && !strings.Contains(pattern, "*") && host == pattern {
 			return true
 		}
 	}

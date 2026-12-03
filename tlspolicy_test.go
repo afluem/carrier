@@ -29,6 +29,12 @@ func TestTLSPolicyMatches(t *testing.T) {
 			t.Errorf("Matches(%q) = %v, want %v", host, got, want)
 		}
 	}
+	bad := &carrier.TLSPolicy{MX: []string{"*.", "*", "."}}
+	for _, host := range []string{"*", "*.", ".", "a.", "a.."} {
+		if bad.Matches(host) {
+			t.Errorf("Matches(%q) under the patterns %q, want no match", host, bad.MX)
+		}
+	}
 }
 
 func policyFor(p *carrier.TLSPolicy) func(context.Context, string) (*carrier.TLSPolicy, error) {

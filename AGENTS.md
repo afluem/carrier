@@ -98,7 +98,14 @@ Instructions for coding agents working on this repository.
   out, so tests using it set a short `DialTimeout`). `shaping_test.go`
   has `newClock` and `path`; `session_test.go` has `dialer` and
   `certificate`. `scenario_test.go` runs a throttle, pause and ramp on
-  `MX.Dial` and the fake clock, with no socket.
+  `MX.Dial` and the fake clock, with no socket. `fuzz_test.go` holds the
+  fuzz targets (replies, the body on the wire, `MailHosts`,
+  `TLSPolicy.Matches`, `Classify`, `Restore`), whose seeds and the
+  inputs that once failed (`testdata/fuzz/`) run with `just check`;
+  `bench_test.go` and `bench_internal_test.go` the benchmarks. Run one
+  target longer with `go test -run '^$' -fuzz '^FuzzWireBody$'
+  -fuzztime 30s .`; a failing input it writes to `testdata/fuzz/` is
+  kept as a regression case.
 - `release-please-config.json`, `.release-please-manifest.json` and
   `CHANGELOG.md` (written by the first release): the release state.
   `.github/workflows/release.yml` runs release-please on every push to

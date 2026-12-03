@@ -260,6 +260,16 @@ err := e.Run(ctx)
 
 ## Testing
 
+Fuzz targets check what a hostile server or a malformed input can do:
+any byte stream as replies never panics and fails as a session
+`*Error`; any body either is refused (`ErrBareCR`) or reaches the server
+with CRLF lines, every leading dot doubled and the same text once
+unstuffed; `MailHosts`, `TLSPolicy.Matches`, `Classify` and `Restore`
+keep their invariants. Their seeds run with the tests;
+`go test -run '^$' -fuzz '^FuzzWireBody$' -fuzztime 30s .` runs one
+longer. Benchmarks (`go test -run '^$' -bench .`) cover one path under
+parallel deliveries, `Paths` with many overrides, and the rate bucket.
+
 Package `carriertest` is the harness carrier's own tests run on, for a
 program to test what it does with carrier without mail servers, DNS or
 waiting:
