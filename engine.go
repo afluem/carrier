@@ -259,6 +259,7 @@ type Engine struct {
 	mu        sync.Mutex
 	pools     map[poolKey]*pool
 	swept     time.Time
+	closed    bool
 	overrides []Override
 	// omu orders the writes to overrides, so a Key is looked up and
 	// applied in one step.
@@ -318,9 +319,12 @@ func (c *conn) setLog(l *SessionLog) {
 	c.log = l
 }
 
-// Run delivers until ctx ends, one pass at a time, then closes the idle
-// sessions.
+// Run delivers until ctx ends, one pass at a time, then calls Close. It
+// keeps sessions for reuse again, after an earlier Close.
 func (e *Engine) Run(ctx context.Context) error {
+	e.mu.Lock()
+	e.closed = false
+	e.mu.Unlock()
 	defer e.Close()
 	for {
 		n, err := e.Once(ctx)
@@ -359,9 +363,12 @@ func (e *Engine) Once(ctx context.Context) (int, error) {
 	return len(items), nil
 }
 
-// Close ends every idle session with QUIT.
+// Close ends every idle session with QUIT, and each session in use when
+// its delivery ends; it does not wait for those. After Close, a Deliver
+// still opens sessions but keeps none for reuse, until Run.
 func (e *Engine) Close() {
 	e.mu.Lock()
+	e.closed = true
 	var idle []*conn
 	for _, p := range e.pools {
 		idle = append(idle, p.idle...)
@@ -674,7 +681,7 @@ func (e *Engine) release(key poolKey, c *conn, keep bool) {
 	p := e.pool(key)
 	now := e.now()
 	l, ts := e.refresh(p, key, now)
-	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession(key) && p.open <= l.conns && l.state != StatePaused)
+	closing := c != nil && !(keep && !e.closed && c.s.Usable() && c.uses < e.messagesPerSession(key) && p.open <= l.conns && l.state != StatePaused)
 	if c != nil && !closing {
 		c.used = now
 		p.idle = append(p.idle, c)

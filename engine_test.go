@@ -561,3 +561,58 @@ func TestAThrottleMidListKeepsTheRefusals(t *testing.T) {
 		t.Errorf("path %+v, want paused by the throttle", p)
 	}
 }
+
+func TestCloseEndsSessionsInUse(t *testing.T) {
+	mx := newFakeMX(t)
+	inData := make(chan struct{})
+	resume := make(chan struct{})
+	var once sync.Once
+	mx.reply = func(line string) string {
+		if line == "." {
+			once.Do(func() {
+				close(inData)
+				<-resume
+			})
+		}
+		return ""
+	}
+	e := engine(mx, &memQueue{})
+	done := make(chan carrier.Outcome)
+	go func() { done <- e.Deliver(t.Context(), items(1, "example.com")[0]) }()
+	<-inData
+	e.Close()
+	close(resume)
+	if out := <-done; out.Status != carrier.StatusDelivered {
+		t.Fatalf("outcome %+v, want the delivery in flight to finish", out)
+	}
+	if p := path(t, e); p.Open != 0 || p.Idle != 0 {
+		t.Errorf("path %+v, want the session in use closed when its delivery ended", p)
+	}
+	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+		t.Fatalf("outcome %+v, want a delivery after Close", out)
+	}
+	if p := path(t, e); p.Open != 0 || p.Idle != 0 {
+		t.Errorf("path %+v, want no session kept after Close", p)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan error)
+	go func() { ran <- e.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+		if p := path(t, e); p.Idle == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no session kept while Run runs")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); p.Idle != 0 {
+		t.Errorf("path %+v, want Run to close the idle sessions as it ends", p)
+	}
+}

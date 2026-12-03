@@ -129,6 +129,10 @@ err := e.Run(ctx)
   `IdleTimeout` (30s) between them. A refused message (at DATA or after
   it) closes its session; a reused session that the server dropped is
   replaced once.
+- `Run` ends with `Close`, which sends QUIT on every idle session and on
+  each session in use as its delivery ends, without waiting for it. A
+  `Deliver` after `Close` (a direct send during shutdown) still delivers,
+  but keeps no session; a new `Run` keeps them again.
 - Each path, a `Source.Addr` and a provider, opens at most its adaptive
   limit of sessions; a full pool closes an idle session to another host
   before opening one.

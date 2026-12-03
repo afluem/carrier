@@ -17,7 +17,8 @@ Instructions for coding agents working on this repository.
 - `mx.go`: `Resolver`, `MailHosts`.
 - `engine.go`: `Engine` (`Run`, `Once`, `Deliver`, `Close`), `Queue`,
   `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`, and the
-  session pool: one `pool` per (`Source.Addr`, provider) with its open
+  session pool (after `Close`, `Engine.closed` makes `release` close
+  every session until `Run`): one `pool` per (`Source.Addr`, provider) with its open
   count and idle sessions, keyed again by host and address; `acquire`
   waits on the pool's `wake` channel, which `release` and `observe`
   close. Each pool holds the path's `controller` and `rateCtl`; the
