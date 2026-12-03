@@ -93,6 +93,10 @@ Instructions for coding agents working on this repository.
   A failure without a reply once the end of data was sent never sets it:
   it wraps `ErrUnconfirmed`, ends the attempt and sets
   `Outcome.Uncertain`, since the server may have the message.
+- `Outcome.Reason` values are a stored contract: add one with its row in
+  the README table and a case in `TestEveryOutcomeSaysWhy`; never rename
+  one. The step that decides an outcome before a session sets it
+  (`deliver`); `reasonOf` derives the rest from `Err`.
 - The trace never holds the message body.
 - Every shaping rule carries its source: a receiver's documentation URL,
   `practice` or `proposal`. A rule matches codes and provider tokens, never

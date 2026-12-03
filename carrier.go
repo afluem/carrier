@@ -11,6 +11,7 @@
 package carrier
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -87,6 +88,41 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("carrier: %s: %s", stage, e.Reply)
 	}
 	return fmt.Sprintf("carrier: %s: %v", stage, e.Err)
+}
+
+// errorJSON is Error as JSON, with Err as its message.
+type errorJSON struct {
+	Stage     bounce.Stage
+	Reply     Reply
+	Result    bounce.Result
+	Temporary bool
+	Session   bool
+	Err       string `json:",omitempty"`
+}
+
+// MarshalJSON encodes e with Err as its message, so a stored Outcome
+// keeps the cause; the sentinels it wraps are not kept, and
+// Outcome.Reason names them.
+func (e *Error) MarshalJSON() ([]byte, error) {
+	j := errorJSON{Stage: e.Stage, Reply: e.Reply, Result: e.Result, Temporary: e.Temporary, Session: e.Session}
+	if e.Err != nil {
+		j.Err = e.Err.Error()
+	}
+	return json.Marshal(j)
+}
+
+// UnmarshalJSON decodes what MarshalJSON encodes; Err becomes an error
+// with the message.
+func (e *Error) UnmarshalJSON(b []byte) error {
+	var j errorJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	*e = Error{Stage: j.Stage, Reply: j.Reply, Result: j.Result, Temporary: j.Temporary, Session: j.Session}
+	if j.Err != "" {
+		e.Err = errors.New(j.Err)
+	}
+	return nil
 }
 
 // Unwrap returns Err; a nil *Error, such as the Err of a delivered

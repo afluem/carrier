@@ -63,6 +63,46 @@ type Queue interface {
 	Record(ctx context.Context, item Item, out Outcome) error
 }
 
+// Reason is why an attempt came to its Status. The values are a contract
+// for stored events: a new one may be added, a value is never renamed.
+type Reason string
+
+// Reasons of an Outcome.
+const (
+	// ReasonDelivered: a server took the message.
+	ReasonDelivered Reason = "delivered"
+	// ReasonRefused: a server answered with a refusal (Err.Reply).
+	ReasonRefused Reason = "refused"
+	// ReasonSession: the session failed without a reply before the end
+	// of data, on every address tried.
+	ReasonSession Reason = "session"
+	// ReasonUnconfirmed: no reply after the end of data (ErrUnconfirmed).
+	ReasonUnconfirmed Reason = "unconfirmed"
+	// ReasonSignalPause: the path is paused after a throttle signal.
+	ReasonSignalPause Reason = "paused-signal"
+	// ReasonOverridePause: an override pauses the path (Outcome.Override).
+	ReasonOverridePause Reason = "paused-override"
+	// ReasonRate: the path's rate has no room (ErrRateLimited);
+	// Outcome.Override is set when an override's rate is the binding one.
+	ReasonRate Reason = "rate"
+	// ReasonRoute: Engine.Route failed or deferred the item (DeferUntil).
+	ReasonRoute Reason = "route"
+	// ReasonDNS: the MX or address lookup failed, the domain has a null
+	// MX or no mail host, or no host has an address of the source's
+	// family.
+	ReasonDNS Reason = "dns"
+	// ReasonPolicyLookup: Engine.TLSPolicy failed.
+	ReasonPolicyLookup Reason = "tls-policy-lookup"
+	// ReasonPolicy: the enforced TLS policy names no mail host of the
+	// domain (ErrPolicyHosts).
+	ReasonPolicy Reason = "tls-policy"
+	// ReasonInvalid: an address or the HELO name cannot go in an SMTP
+	// command (ErrAddress).
+	ReasonInvalid Reason = "invalid"
+	// ReasonCanceled: the context ended the attempt.
+	ReasonCanceled Reason = "canceled"
+)
+
 // Status is what an attempt came to.
 type Status string
 
@@ -102,6 +142,15 @@ type Outcome struct {
 	// already applied is ClassNone. A signal with ScopeDomain limits the
 	// sending domain on every path, which only the queue sees whole.
 	Signal Signal
+	// Provider is the provider of the item's path, as Paths and
+	// Transition name it; empty when the attempt ended before the MX
+	// lookup named it.
+	Provider string
+	// Reason is why the attempt came to its Status, one of the Reason
+	// values; Override is the ID of the override that held the item, when
+	// one did.
+	Reason   Reason
+	Override string
 	// Uncertain means the attempt ended on ErrUnconfirmed: the server may
 	// have accepted the message although the status is deferred. Carrier
 	// does not resend it within the attempt; the queue chooses to retry
@@ -322,6 +371,12 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 	out := e.deliver(ctx, item)
 	out.Signal = Classify(out.Err)
 	out.Uncertain = errors.Is(out.Err, ErrUnconfirmed)
+	if out.Reason == "" {
+		out.Reason, out.Override = reasonOf(out)
+	}
+	if out.Reason == ReasonSession && ctx.Err() != nil {
+		out.Reason = ReasonCanceled
+	}
 	return out
 }
 
@@ -330,7 +385,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	if e.Route != nil {
 		var err error
 		if src, err = e.Route(ctx, item); err != nil {
-			out := Outcome{Status: StatusDeferred, Err: &Error{Stage: bounce.StageConnect, Temporary: true, Err: err}}
+			out := Outcome{Status: StatusDeferred, Reason: ReasonRoute, Err: &Error{Stage: bounce.StageConnect, Temporary: true, Err: err}}
 			var d *deferral
 			if errors.As(err, &d) {
 				out.NotBefore = d.until
@@ -342,10 +397,11 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	hosts, err := MailHosts(ctx, e.Resolver, item.Domain)
 	if err != nil {
 		out.Err = asError(err)
-		out.Status = statusOf(out.Err)
+		out.Status, out.Reason = statusOf(out.Err), ReasonDNS
 		return out
 	}
 	key := poolKey{source: src.Addr, provider: e.provider(item.Domain, hosts)}
+	out.Provider = key.provider
 	if at, err := e.admit(ctx, key, item.Force); err != nil {
 		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
 		return out
@@ -353,14 +409,14 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	r := route{src: src, key: key, force: item.Force}
 	if e.TLSPolicy != nil {
 		if r.policy, err = e.TLSPolicy(ctx, item.Domain); err != nil {
-			out.Status, out.Err = StatusDeferred, &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("TLS policy of %s: %w", item.Domain, err)}
+			out.Status, out.Reason, out.Err = StatusDeferred, ReasonPolicyLookup, &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("TLS policy of %s: %w", item.Domain, err)}
 			return out
 		}
 	}
 	if r.policy.enforced() {
 		hosts = slices.DeleteFunc(hosts, func(h string) bool { return !r.policy.Matches(h) })
 		if len(hosts) == 0 {
-			out.Status, out.Err = StatusDeferred, &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w: %s names %s", ErrPolicyHosts, item.Domain, strings.Join(r.policy.MX, ", "))}
+			out.Status, out.Reason, out.Err = StatusDeferred, ReasonPolicy, &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w: %s names %s", ErrPolicyHosts, item.Domain, strings.Join(r.policy.MX, ", "))}
 			return out
 		}
 	}
@@ -368,12 +424,12 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	if src.Addr.Is6() && !src.Addr.Is4In6() {
 		network = "ip6"
 	}
-	out.Status = StatusDeferred
+	out.Status, out.Reason = StatusDeferred, ReasonDNS
 	out.Err = &Error{Stage: bounce.StageConnect, Temporary: true, Session: true, Err: fmt.Errorf("no mail host of %s has an %s address", item.Domain, network)}
 	for _, host := range hosts {
 		addrs, err := e.Resolver.LookupNetIP(ctx, network, host)
 		if err != nil {
-			out.Err = lookupError("look up "+host, err)
+			out.Err, out.Reason = lookupError("look up "+host, err), ReasonDNS
 			continue
 		}
 		for _, addr := range addrs {
@@ -392,6 +448,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 // by a new one to the same address.
 func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, addr netip.Addr, out *Outcome) bool {
 	key := r.key
+	out.Reason = ""
 	for fresh := false; ; fresh = true {
 		c, err := e.session(ctx, r, host, addr, fresh, out)
 		if err != nil {
@@ -512,7 +569,7 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		if !until.IsZero() {
 			e.mu.Unlock()
 			e.emitIf(key, t, changed)
-			return nil, pausedError(until)
+			return nil, pausedError(until, l.binding(until, 0))
 		}
 		kept := p.idle[:0]
 		for _, c := range p.idle {
@@ -582,11 +639,11 @@ func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time,
 		e.emitIf(key, t, changed)
 		switch {
 		case !until.IsZero():
-			return until, pausedError(until)
+			return until, pausedError(until, l.binding(until, 0))
 		case wait == 0:
 			return time.Time{}, nil
 		case wait > RateWait:
-			return now.Add(wait), &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w for %s", ErrRateLimited, wait.Round(time.Millisecond))}
+			return now.Add(wait), &Error{Stage: bounce.StageConnect, Temporary: true, Err: &rateError{wait: wait, override: l.binding(time.Time{}, rate)}}
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -750,8 +807,60 @@ func (e *Engine) Paths() []PathStatus {
 	return out
 }
 
-func pausedError(until time.Time) *Error {
-	return &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w until %s", ErrPaused, until.UTC().Format(time.RFC3339))}
+func pausedError(until time.Time, override string) *Error {
+	return &Error{Stage: bounce.StageConnect, Temporary: true, Err: &pauseError{until: until, override: override}}
+}
+
+// pauseError is ErrPaused with its end and the override behind it, if
+// one is.
+type pauseError struct {
+	until    time.Time
+	override string
+}
+
+func (p *pauseError) Error() string {
+	return fmt.Sprintf("%v until %s", ErrPaused, p.until.UTC().Format(time.RFC3339))
+}
+
+func (p *pauseError) Is(target error) bool { return target == ErrPaused }
+
+// rateError is ErrRateLimited with the wait and the override behind the
+// rate, if one is.
+type rateError struct {
+	wait     time.Duration
+	override string
+}
+
+func (r *rateError) Error() string {
+	return fmt.Sprintf("%v for %s", ErrRateLimited, r.wait.Round(time.Millisecond))
+}
+
+func (r *rateError) Is(target error) bool { return target == ErrRateLimited }
+
+// reasonOf is why out came to its status, when the step that decided it
+// did not say.
+func reasonOf(out Outcome) (Reason, string) {
+	var p *pauseError
+	var r *rateError
+	switch {
+	case out.Status == StatusDelivered:
+		return ReasonDelivered, ""
+	case errors.As(out.Err, &p) && p.override != "":
+		return ReasonOverridePause, p.override
+	case p != nil:
+		return ReasonSignalPause, ""
+	case errors.As(out.Err, &r):
+		return ReasonRate, r.override
+	case errors.Is(out.Err, ErrUnconfirmed):
+		return ReasonUnconfirmed, ""
+	case errors.Is(out.Err, context.Canceled), errors.Is(out.Err, context.DeadlineExceeded):
+		return ReasonCanceled, ""
+	case errors.Is(out.Err, ErrAddress):
+		return ReasonInvalid, ""
+	case out.Err != nil && out.Err.Reply.Code != 0:
+		return ReasonRefused, ""
+	}
+	return ReasonSession, ""
 }
 
 func (e *Engine) pool(key poolKey) *pool {

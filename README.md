@@ -68,7 +68,29 @@ What a session does:
 
 `Engine` drives a `Queue` the caller implements: `Claim` hands out due
 items, `Record` stores each `Outcome` (delivered, bounced or deferred,
-with every session's trace, `NotBefore` and the shaping `Signal`). A
+with every session's trace, `NotBefore` and the shaping `Signal`). Each
+`Outcome` also names the `Provider` of its path, the `Reason` it came to
+its status and the `Override` that held it, if one did, and encodes to
+JSON with the cause's message (`Error` keeps `Err` as text):
+
+| `Reason` | When |
+|---|---|
+| `delivered` | a server took the message |
+| `refused` | a server answered with a refusal |
+| `session` | the session failed without a reply before the end of data |
+| `unconfirmed` | no reply after the end of data (`ErrUnconfirmed`) |
+| `paused-signal` | the path is paused after a throttle signal |
+| `paused-override` | an override pauses the path (`Override` set) |
+| `rate` | the path's rate has no room (`Override` set when an override's rate binds) |
+| `route` | `Engine.Route` failed or deferred the item |
+| `dns` | MX or address lookup failed, null MX, no host of the source's family |
+| `tls-policy-lookup` | `Engine.TLSPolicy` failed |
+| `tls-policy` | the enforced TLS policy names no mail host (`ErrPolicyHosts`) |
+| `invalid` | an address or the HELO name cannot go in a command (`ErrAddress`) |
+| `canceled` | the context ended the attempt |
+
+The values are a contract for stored events: new ones may be added, a
+value is never renamed. A
 deferred item is due again at `NotBefore` when set; a delivered or bounced
 one never again. A session that fails without a reply after the end of
 data was sent returns `ErrUnconfirmed`: the server may have accepted the

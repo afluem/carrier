@@ -367,6 +367,22 @@ type limits struct {
 	// their pause and their lowest rate, which Item.Force never skips.
 	hold     time.Time
 	holdRate float64
+	// holdID and rateID are the overrides behind hold and holdRate.
+	holdID, rateID string
+}
+
+// binding returns the override behind the pause until, or behind rate
+// when it is the path's rate, if one is.
+func (l limits) binding(until time.Time, rate float64) string {
+	switch {
+	case !until.IsZero():
+		if !l.hold.IsZero() && l.hold.Equal(until) {
+			return l.holdID
+		}
+	case l.holdRate > 0 && rate == l.holdRate:
+		return l.rateID
+	}
+	return ""
 }
 
 // forced is the pause and rate a forced item obeys: an override's only.
@@ -400,13 +416,13 @@ func (p *pool) limits(now time.Time, ceiling int, rateCeiling float64, overrides
 			l.rate = o.Rate
 		}
 		if o.Rate > 0 && (l.holdRate == 0 || o.Rate < l.holdRate) {
-			l.holdRate = o.Rate
+			l.holdRate, l.rateID = o.Rate, o.ID
 		}
 		if o.Pause && o.Until.After(l.until) {
 			l.until = o.Until
 		}
 		if o.Pause && o.Until.After(l.hold) {
-			l.hold = o.Until
+			l.hold, l.holdID = o.Until, o.ID
 		}
 	}
 	switch {
