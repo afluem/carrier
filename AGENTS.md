@@ -79,8 +79,8 @@ Instructions for coding agents working on this repository.
   test CA and server certificate; `certificateUntil` sets its expiry. `engine_test.go` has `memQueue`; its
   `dead` address 127.0.0.2 has no listener (Linux refuses, macOS times
   out, so tests using it set a short `DialTimeout`). `shaping_test.go`
-  has `clock`, a settable `Now`, and `transitions`, an `OnTransition`
-  recorder.
+  has `clock`, a settable `Clock` (`Add` fires its `After` waiters,
+  `waiting` counts them), and `transitions`, an `OnTransition` recorder.
 - `release-please-config.json`, `.release-please-manifest.json` and
   `CHANGELOG.md` (written by the first release): the release state.
   `.github/workflows/release.yml` runs release-please on every push to
@@ -131,9 +131,12 @@ Instructions for coding agents working on this repository.
   a finite rate of at least `MinRate` and an end within `MaxOverride`;
   `Override.check` holds these rules for `Engine.Override` and
   `Restore` alike.
-- Tests on the fake `clock` must not wait for a rate: `admit` sleeps in
-  real time while the fake clock stands still. Use a rate whose interval
-  exceeds `RateWait`, or the real clock.
+- Every wait of the Engine goes through `e.after` and every time through
+  `e.now`, so `Engine.Clock` drives them; only session I/O deadlines use
+  the system clock. A test that waits on the fake `clock` sets
+  `Engine.Clock` (not `Now`) and advances it once `clock.waiting()`
+  reports the waiter. Randomness goes through `Engine.shuffle` and
+  `newID`, so a seeded `Engine.Rand` replays a run.
 - Engine limits are per process; anything shared between processes
   belongs to the `Queue` or the caller. `Outcome.Signal` is how a
   domain-scope signal reaches it.

@@ -277,6 +277,14 @@ its next use starts at `InitialConnections`. `Run` sweeps at most once a
 minute, `Paths` and `Snapshot` on each call, so memory and the snapshot
 stay bounded by the paths in use, not by every MX set ever seen.
 
+`Engine.Clock` (`Now` and `After`) is the time the Engine shapes by:
+limits, pauses, overrides, `AttemptTimeout`, and its waits for a rate, a
+session and `Interval`; session I/O deadlines stay on the system clock.
+`Engine.Rand` orders mail hosts of equal preference and makes override
+IDs. A seeded `Rand` with a fake `Clock` replays a scenario (throttle,
+pause, ramp, override) with the same transitions and IDs, without
+waiting in real time.
+
 The limits live in the Engine's process: two Engines sending from the same
 address each apply their own. Scheduling of deferred items, retries and
 expiry belong to the `Queue`, and so does a signal with `ScopeDomain`

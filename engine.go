@@ -2,10 +2,14 @@ package carrier
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/tls"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -273,8 +277,18 @@ type Engine struct {
 	// Interval is the pause after a claim that found fewer items than it
 	// asked for.
 	Interval time.Duration
-	Now      func() time.Time
-	Log      *slog.Logger
+	// Clock is the time the Engine shapes by: limits, pauses, overrides,
+	// AttemptTimeout, and its waits for a rate, a session and Interval.
+	// Nil is Now, else the system clock. Session I/O deadlines stay on the
+	// system clock.
+	Clock Clock
+	// Now is the time when Clock is nil; its waits use the system clock.
+	Now func() time.Time
+	// Rand orders mail hosts of equal preference and makes override IDs;
+	// nil is the global source (crypto/rand for IDs). A seeded Rand with
+	// a Clock replays a run: the same transitions, the same IDs.
+	Rand *rand.Rand
+	Log  *slog.Logger
 	// OnRecordError receives an outcome that Queue.Record refused
 	// RecordTries times, so the caller can keep it (a local spool) and
 	// record it later; the item may be claimed again once its lease runs
@@ -285,6 +299,7 @@ type Engine struct {
 	pools     map[poolKey]*pool
 	swept     time.Time
 	closed    bool
+	rmu       sync.Mutex
 	overrides []Override
 	// omu orders the writes to overrides, so a Key is looked up and
 	// applied in one step.
@@ -389,7 +404,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		var next <-chan struct{}
 		var tick <-chan time.Time
 		if short {
-			tick = time.After(e.interval())
+			tick = e.after(e.interval())
 		} else {
 			next = done
 		}
@@ -484,7 +499,7 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 }
 
 func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
-	start := time.Now()
+	start := e.now()
 	var src Source
 	if e.Route != nil {
 		var err error
@@ -498,7 +513,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 		}
 	}
 	out := Outcome{Source: src}
-	hosts, err := MailHosts(ctx, e.Resolver, item.Domain)
+	hosts, err := mailHosts(ctx, e.Resolver, item.Domain, e.shuffle)
 	if err != nil {
 		out.Err = asError(err)
 		out.Status, out.Reason = statusOf(out.Err), ReasonDNS
@@ -666,7 +681,7 @@ func (e *Engine) session(ctx context.Context, r route, host string, addr netip.A
 // A paused path returns ErrPaused.
 func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh, force, verified bool, startBy time.Time) (*conn, error) {
 	for {
-		left := time.Until(startBy)
+		left := startBy.Sub(e.now())
 		if left <= 0 {
 			return nil, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ErrAttemptTimeout}
 		}
@@ -722,15 +737,12 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		if got != nil || slot {
 			return got, nil
 		}
-		timer := time.NewTimer(left)
 		select {
 		case <-wake:
-		case <-timer.C:
+		case <-e.after(left):
 		case <-ctx.Done():
-			timer.Stop()
 			return nil, ctx.Err()
 		}
-		timer.Stop()
 	}
 }
 
@@ -762,11 +774,9 @@ func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time,
 		case wait > RateWait:
 			return now.Add(wait), &Error{Stage: bounce.StageConnect, Temporary: true, Err: &rateError{wait: wait, override: l.binding(time.Time{}, rate)}}
 		}
-		timer := time.NewTimer(wait)
 		select {
-		case <-timer.C:
+		case <-e.after(wait):
 		case <-ctx.Done():
-			timer.Stop()
 			return time.Time{}, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ctx.Err()}
 		}
 	}
@@ -1096,11 +1106,53 @@ func (e *Engine) provider(domain string, hosts []string) string {
 	return Site(hosts)
 }
 
+// Clock is a source of time: Now, and After, a channel that receives
+// once d has passed on that clock.
+type Clock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
 func (e *Engine) now() time.Time {
-	if e.Now != nil {
+	switch {
+	case e.Clock != nil:
+		return e.Clock.Now()
+	case e.Now != nil:
 		return e.Now()
 	}
 	return time.Now()
+}
+
+func (e *Engine) after(d time.Duration) <-chan time.Time {
+	if e.Clock != nil {
+		return e.Clock.After(d)
+	}
+	return time.After(d)
+}
+
+// shuffle orders n items with Rand, else the global source.
+func (e *Engine) shuffle(n int, swap func(i, j int)) {
+	if e.Rand == nil {
+		rand.Shuffle(n, swap)
+		return
+	}
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	e.Rand.Shuffle(n, swap)
+}
+
+// newID returns a new override ID: 16 hex digits from Rand, else from
+// crypto/rand.
+func (e *Engine) newID() string {
+	id := make([]byte, 8)
+	if e.Rand == nil {
+		_, _ = cryptorand.Read(id)
+		return hex.EncodeToString(id)
+	}
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	binary.BigEndian.PutUint64(id, e.Rand.Uint64())
+	return hex.EncodeToString(id)
 }
 
 func (e *Engine) log() *slog.Logger {

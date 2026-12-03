@@ -28,6 +28,10 @@ type Resolver interface {
 // 550 5.1.2, both classified at RCPT; any other lookup failure is a
 // temporary *Error.
 func MailHosts(ctx context.Context, r Resolver, domain string) ([]string, error) {
+	return mailHosts(ctx, r, domain, rand.Shuffle)
+}
+
+func mailHosts(ctx context.Context, r Resolver, domain string, shuffle func(n int, swap func(i, j int))) ([]string, error) {
 	mxs, err := r.LookupMX(ctx, domain)
 	var dnsErr *net.DNSError
 	switch {
@@ -40,7 +44,7 @@ func MailHosts(ctx context.Context, r Resolver, domain string) ([]string, error)
 			for j < len(mxs) && mxs[j].Pref == mxs[i].Pref {
 				j++
 			}
-			rand.Shuffle(j-i, func(x, y int) { mxs[i+x], mxs[i+y] = mxs[i+y], mxs[i+x] })
+			shuffle(j-i, func(x, y int) { mxs[i+x], mxs[i+y] = mxs[i+y], mxs[i+x] })
 			i = j
 		}
 		hosts := make([]string, 0, len(mxs))

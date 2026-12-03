@@ -1,8 +1,6 @@
 package carrier
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -168,9 +166,7 @@ func (e *Engine) set(o Override) Override {
 		})
 		return o
 	}
-	id := make([]byte, 8)
-	_, _ = rand.Read(id)
-	o.ID = hex.EncodeToString(id)
+	o.ID = e.newID()
 	e.change(o.holds, o, CauseOverrideSet, o.Actor, o.Reason, func() { e.overrides = append(e.overrides, o) })
 	return o
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -65,8 +66,14 @@ func TestClassify(t *testing.T) {
 }
 
 type clock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu      sync.Mutex
+	now     time.Time
+	waiters []waiter
+}
+
+type waiter struct {
+	at time.Time
+	c  chan time.Time
 }
 
 func newClock() *clock { return &clock{now: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)} }
@@ -81,6 +88,33 @@ func (c *clock) Add(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
+	kept := c.waiters[:0]
+	for _, w := range c.waiters {
+		if w.at.After(c.now) {
+			kept = append(kept, w)
+			continue
+		}
+		w.c <- c.now
+	}
+	c.waiters = kept
+}
+
+func (c *clock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	if d <= 0 {
+		ch <- c.now
+		return ch
+	}
+	c.waiters = append(c.waiters, waiter{at: c.now.Add(d), c: ch})
+	return ch
+}
+
+func (c *clock) waiting() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.waiters)
 }
 
 type transitions struct {
@@ -573,4 +607,133 @@ func TestRunForgetsUnusedPaths(t *testing.T) {
 	if tr := rec.all(); len(tr) != 1 || tr[0].Cause != carrier.CausePathPruned {
 		t.Errorf("transitions %+v, want Run to forget the unused path", tr)
 	}
+}
+
+func TestARateWaitFollowsTheClock(t *testing.T) {
+	clk := newClock()
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Clock = clk
+	e.Rate = func(netip.Addr, string) float64 { return 2 }
+	for range 2 {
+		if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+			t.Fatalf("outcome %+v, want the burst of 2 delivered", out)
+		}
+	}
+	waited := make(chan int, 1)
+	go func() {
+		for clk.waiting() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		waited <- clk.waiting()
+		clk.Add(500 * time.Millisecond)
+	}()
+	start := time.Now()
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if took := time.Since(start); out.Status != carrier.StatusDelivered || took > 400*time.Millisecond {
+		t.Errorf("outcome %s after %s, want delivered once the clock, not the system, passed the half second", out.Status, took)
+	}
+}
+
+func TestASeedReplaysARun(t *testing.T) {
+	mx := newFakeMX(t)
+	run := func(seed uint64) (hosts []string, ids []string) {
+		clk := newClock()
+		e := engine(mx, &memQueue{})
+		e.Clock, e.Rand = clk, rand.New(rand.NewPCG(seed, 0))
+		e.Resolver = resolver{
+			mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 10}, {Host: "c.example.com.", Pref: 10}}},
+			ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}, "c.example.com": {local}},
+		}
+		defer e.Close()
+		for range 12 {
+			out := e.Deliver(t.Context(), items(1, "example.com")[0])
+			if len(out.Sessions) == 0 {
+				t.Fatalf("outcome %+v", out)
+			}
+			hosts = append(hosts, out.Sessions[0].Host)
+		}
+		for range 3 {
+			o, err := e.Override(carrier.Override{Provider: "google", Pause: true, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, o.ID)
+		}
+		return hosts, ids
+	}
+	h1, i1 := run(1)
+	h2, i2 := run(1)
+	h3, i3 := run(2)
+	if !slices.Equal(h1, h2) || !slices.Equal(i1, i2) {
+		t.Errorf("seed 1 twice: hosts %q and %q, ids %q and %q; want the same run", h1, h2, i1, i2)
+	}
+	if slices.Equal(h1, h3) || slices.Equal(i1, i3) {
+		t.Errorf("seeds 1 and 2: hosts %q and %q, ids %q and %q; want the seed to decide", h1, h3, i1, i3)
+	}
+}
+
+func TestWaitsForASessionAndForIntervalFollowTheClock(t *testing.T) {
+	t.Run("session", func(t *testing.T) {
+		inData := make(chan struct{})
+		var once sync.Once
+		mx := newFakeMX(t, func(m *fakeMX) {
+			m.reply = func(line string) string {
+				if line == "." {
+					once.Do(func() { close(inData) })
+					time.Sleep(time.Second)
+				}
+				return ""
+			}
+		})
+		clk := newClock()
+		e := engine(mx, &memQueue{})
+		e.Clock, e.AttemptTimeout = clk, time.Minute
+		e.Connections = func(netip.Addr, string) int { return 1 }
+		go e.Deliver(t.Context(), items(1, "example.com")[0])
+		<-inData
+		go func() {
+			for clk.waiting() == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			clk.Add(time.Minute)
+		}()
+		start := time.Now()
+		out := e.Deliver(t.Context(), items(1, "example.com")[0])
+		if took := time.Since(start); out.Reason != carrier.ReasonTimeout || took > 600*time.Millisecond {
+			t.Errorf("outcome %s after %s, want a timeout once the clock passed a minute", out.Reason, took)
+		}
+	})
+	t.Run("interval", func(t *testing.T) {
+		clk := newClock()
+		q := &memQueue{}
+		e := engine(newFakeMX(t), q)
+		e.Clock, e.Interval = clk, time.Hour
+		ctx, cancel := context.WithCancel(t.Context())
+		ran := make(chan error)
+		go func() { ran <- e.Run(ctx) }()
+		for clk.waiting() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		q.mu.Lock()
+		q.items = items(1, "example.com")
+		q.mu.Unlock()
+		clk.Add(time.Hour)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			q.mu.Lock()
+			n := len(q.outcomes)
+			q.mu.Unlock()
+			if n == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no claim after the clock passed Interval")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		if err := <-ran; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
