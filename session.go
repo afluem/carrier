@@ -99,7 +99,8 @@ type Session struct {
 }
 
 // replyLimit counts the bytes read for one reply under the text layer
-// and fails the read past MaxReply.
+// and fails the read past MaxReply; start counts the bytes the text layer
+// already holds against it.
 type replyLimit struct {
 	net.Conn
 	left int
@@ -112,6 +113,12 @@ func (r *replyLimit) Read(p []byte) (int, error) {
 	n, err := r.Conn.Read(p)
 	r.left -= n
 	return n, err
+}
+
+// start readies the count for the next reply: MaxReply less what the
+// text layer read ahead, which belongs to that reply or a later one.
+func (s *Session) start() {
+	s.limit.left = MaxReply - s.text.R.Buffered()
 }
 
 // setText reads and writes the SMTP lines of conn, each reply within
@@ -476,7 +483,7 @@ func (s *Session) cmd(ctx context.Context, timeout time.Duration, expect int, fo
 		return 0, "", err
 	}
 	s.line("C", line, 0)
-	s.limit.left = MaxReply
+	s.start()
 	code, msg, err := s.text.ReadResponse(expect)
 	s.reply(code, msg, err, time.Since(start))
 	return code, msg, err
@@ -486,7 +493,7 @@ func (s *Session) read(ctx context.Context, timeout time.Duration, expect int) (
 	stop := s.deadline(ctx, timeout)
 	defer stop()
 	start := time.Now()
-	s.limit.left = MaxReply
+	s.start()
 	code, msg, err := s.text.ReadResponse(expect)
 	s.reply(code, msg, err, time.Since(start))
 	return code, msg, err

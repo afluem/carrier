@@ -610,3 +610,39 @@ func TestAReplyPastMaxReplyBreaksTheSession(t *testing.T) {
 		}
 	})
 }
+
+func TestMaxReplyCountsWhatIsAlreadyBuffered(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+		want bool
+	}{
+		{"past MaxReply", carrier.MaxReply + 1000, true},
+		{"within MaxReply", carrier.MaxReply - 4096, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			t.Cleanup(func() { _ = server.Close() })
+			go func() {
+				buf := make([]byte, 512)
+				for {
+					if _, err := server.Read(buf); err != nil {
+						return
+					}
+				}
+			}()
+			go func() {
+				ehlo := "250 " + strings.Repeat("x", tc.size-len("250 \r\n")) + "\r\n"
+				_, _ = server.Write([]byte("220 ok\r\n" + ehlo))
+			}()
+			d := &carrier.Dialer{HELO: "mail.example.com", TLS: carrier.TLSOff, CommandTimeout: time.Second, DialContext: func(context.Context, string, string) (net.Conn, error) { return client, nil }}
+			s, err := d.Dial(t.Context(), "mx.example.org", netip.MustParseAddr("192.0.2.1"))
+			if s != nil {
+				t.Cleanup(func() { _ = s.Close() })
+			}
+			if got := errors.Is(err, carrier.ErrReplyTooLarge); got != tc.want {
+				t.Errorf("Dial with a %d-byte EHLO reply sent with the greeting: %v, want ErrReplyTooLarge %v", tc.size, err, tc.want)
+			}
+		})
+	}
+}
