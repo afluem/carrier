@@ -333,6 +333,27 @@ func TestOnRecordSkipsWhatItDoesNotStore(t *testing.T) {
 	}
 }
 
+func TestADeferralRecordedTwiceCountsOnce(t *testing.T) {
+	db := open(t)
+	var calls atomic.Int32
+	q := &Queue{DB: db, OnRecord: func(context.Context, *sql.Tx, carrier.Item, carrier.Outcome) error {
+		calls.Add(1)
+		return nil
+	}}
+	add(t, q, item("example.com"))
+	c := claim(t, q, 1)[0]
+	out := carrier.Outcome{Status: carrier.StatusDeferred, NotBefore: time.Now().Add(time.Hour)}
+	record(t, q, c, out)
+	record(t, q, c, out)
+	var attempts int
+	if err := db.QueryRowContext(t.Context(), `SELECT attempts FROM carrier_queue`).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 || calls.Load() != 1 {
+		t.Errorf("attempts %d, OnRecord ran %d times; want the repeated deferral stored once", attempts, calls.Load())
+	}
+}
+
 func TestAddTxQueuesOnlyOnCommit(t *testing.T) {
 	db := open(t)
 	q := &Queue{DB: db}

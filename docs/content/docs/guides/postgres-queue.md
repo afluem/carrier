@@ -44,8 +44,10 @@ q := &sqlqueue.Queue{DB: db, OnRecord: func(ctx context.Context, tx *sql.Tx, it 
 }}
 ```
 
-`OnRecord` does not run for a deferral from a stale claim or for an
-outcome of an item already gone, since neither stores anything.
+`OnRecord` does not run for a deferral from a stale claim, for a
+deferral already stored under the same claim (a `Record` retried after a
+commit whose reply was lost), or for an outcome of an item already gone,
+since none of them stores anything.
 
 ## Claims
 

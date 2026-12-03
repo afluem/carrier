@@ -67,8 +67,8 @@ type Queue struct {
 	// OnRecord, when set, runs in the transaction that stores each
 	// outcome, after the item's new state and before the commit; an error
 	// rolls both back and Record returns it. A deferral from a stale
-	// claim, or an outcome for an item no longer queued, stores nothing
-	// and does not call it.
+	// claim, a deferral already stored, or an outcome for an item no
+	// longer queued, stores nothing and does not call it.
 	OnRecord func(ctx context.Context, tx *sql.Tx, item carrier.Item, out carrier.Outcome) error
 	// Now is the queue's clock; nil is time.Now.
 	Now func() time.Time
@@ -167,9 +167,10 @@ RETURNING c.id, c.domain, c.mail_from, array_to_json(c.recipients)::text, c.raw,
 // Record stores out for item in one transaction: a delivery or a bounce
 // deletes the item; a deferral makes it due again at Outcome.NotBefore,
 // else after Backoff, or bounces it with carrier.ReasonExpired once it is
-// older than GiveUpAfter. A deferral under a claim the item no longer has
-// changes nothing, and an outcome for an item no longer queued is
-// ignored, so the same outcome may arrive twice.
+// older than GiveUpAfter. A deferral under a claim the item no longer has,
+// or under one whose deferral is already stored, changes nothing, and an
+// outcome for an item no longer queued is ignored, so the same outcome
+// may arrive twice.
 func (q *Queue) Record(ctx context.Context, item carrier.Item, out carrier.Outcome) error {
 	id, err := strconv.ParseInt(item.ID, 10, 64)
 	if err != nil {
@@ -184,9 +185,10 @@ func (q *Queue) Record(ctx context.Context, item carrier.Item, out carrier.Outco
 		claims   int64
 		attempts int
 		created  time.Time
+		state    string
 	)
-	err = tx.QueryRowContext(ctx, `SELECT claims, attempts, created_at FROM carrier_queue WHERE id = $1 FOR UPDATE`, id).
-		Scan(&claims, &attempts, &created)
+	err = tx.QueryRowContext(ctx, `SELECT claims, attempts, created_at, state FROM carrier_queue WHERE id = $1 FOR UPDATE`, id).
+		Scan(&claims, &attempts, &created, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -195,7 +197,7 @@ func (q *Queue) Record(ctx context.Context, item carrier.Item, out carrier.Outco
 	}
 	now := q.now()
 	if out.Status == carrier.StatusDeferred {
-		if item.Claim != strconv.FormatInt(claims, 10) {
+		if item.Claim != strconv.FormatInt(claims, 10) || state != "sending" {
 			return nil
 		}
 		if now.Sub(created) >= q.giveUpAfter() {
