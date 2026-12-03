@@ -194,16 +194,19 @@ expiry belong to the `Queue`, and so does a signal with `ScopeDomain`
 (Gmail naming the sending DKIM domain): `Outcome.Signal` hands it over,
 and only the queue can hold that domain's items on every path and node.
 
-`Engine.Snapshot` returns a `Snapshot` that encodes to JSON: what each
-path has learned (connection limit, pause and last signal, rate and its
-ramp) as `PathState` values, and the overrides in force; `Restore`
-hands it to a new Engine before
-`Run`, so a restart keeps a pause and its backoff. Restore emits no
-`Transition`, clamps limits to the current ceilings, starts a rate that
-is not a finite number at its ceiling and drops every override
-`Engine.Override` would refuse now, such as one that ended or ends more
-than `MaxOverride` away. `OnTransition` is a
-moment worth storing a snapshot.
+`Engine.Snapshot` returns a `Snapshot` that encodes to JSON: its
+`Version` (`SnapshotVersion`) and `At`, what each path has learned
+(connection limit, pause and last signal, rate and its ramp) as
+`PathState` values, and the overrides in force. `Restore` hands it to a
+new Engine before `Run`, so a restart keeps a pause and its backoff. It
+refuses another version (`ErrSnapshotVersion`) whole, emits no
+`Transition`, and returns a `RestoreNote` for each change it makes: a
+pause clamped to `MaxSignalPause` (2 hours, the longest rule pause) from
+now, a negative limit or a rate that is not a finite number started
+anew, an override `Engine.Override` would refuse now (one that ended,
+ends more than `MaxOverride` away, has no reason) or whose `Key` an
+earlier one has. Limits are clamped to the current ceilings when used.
+`OnTransition` is a moment worth storing a snapshot.
 
 ## Providers
 

@@ -422,7 +422,7 @@ func TestAnOverrideHoldsEveryPathItNames(t *testing.T) {
 
 			next := engine(mx, &memQueue{})
 			next.Now, next.Resolver, next.Route = clk.Now, e.Resolver, e.Route
-			next.Restore(e.Snapshot())
+			mustRestore(t, next, e.Snapshot())
 			from = b
 			if got := errors.Is(next.Deliver(t.Context(), items(1, "example.org")[0]).Err, carrier.ErrPaused); got != tc.paused[b]["example.org"] {
 				t.Errorf("after restore, %s to example.org paused %v, want %v", b, got, tc.paused[b]["example.org"])

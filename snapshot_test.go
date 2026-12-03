@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,7 +52,7 @@ func TestSnapshotRestoresPause(t *testing.T) {
 	next := engine(mx, &memQueue{})
 	next.Now, next.OnTransition = clk.Now, rec.add
 	next.Rate = e.Rate
-	next.Restore(states)
+	mustRestore(t, next, states)
 	p := path(t, next)
 	if p.State != carrier.StatePaused || p.Limit != 1 || !near(p.Rate, 5) || p.Last.Rule != "gmail-rate" || len(p.Overrides) != 1 || p.Overrides[0].ID != o.ID {
 		t.Fatalf("restored path %+v, want the pause, halved rate and override", p)
@@ -72,8 +73,9 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 	clk := newClock()
 	e := engine(newFakeMX(t), &memQueue{})
 	e.Now = clk.Now
-	e.Restore(carrier.Snapshot{
-		Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: -3, Clean: -1, Rate: -1}},
+	notes := mustRestore(t, e, carrier.Snapshot{
+		Version: carrier.SnapshotVersion,
+		Paths:   []carrier.PathState{{Provider: "mx.example.com", Limit: -3, Clean: -1, Rate: -1}},
 		Overrides: []carrier.Override{
 			{ID: "ended", Pause: true, Reason: "x", Until: clk.Now().Add(-time.Minute)},
 			{ID: "too-long", Pause: true, Reason: "x", Until: clk.Now().Add(carrier.MaxOverride + time.Minute)},
@@ -82,6 +84,7 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 			{ID: "under-the-floor", Rate: 1e-12, Reason: "x", Until: clk.Now().Add(time.Hour)},
 			{ID: "kept", Key: "k", Provider: "mx.example.com", Connections: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
 			{ID: "same-key", Key: "k", Pause: true, Reason: "x", Until: clk.Now().Add(time.Hour)},
+			{ID: "same-key, ended", Key: "k", Pause: true, Reason: "x", Until: clk.Now().Add(-time.Hour)},
 			{ID: "unkeyed", Rate: 1, Reason: "x", Until: clk.Now().Add(time.Hour)},
 			{ID: "unkeyed too", Rate: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
 		},
@@ -93,12 +96,65 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 	if p := path(t, e); p.Limit != 2 || p.State != carrier.StateRamping {
 		t.Errorf("path %+v, want a new path held at 2 by the override", p)
 	}
+	var kinds []string
+	for _, n := range notes {
+		kinds = append(kinds, string(n.Kind)+" "+n.Override)
+	}
+	want := []string{"limit-reset ", "rate-reset ", "override-dropped ended", "override-dropped too-long", "override-dropped no-reason",
+		"override-dropped nan", "override-dropped under-the-floor", "override-dropped same-key", "override-dropped same-key, ended"}
+	if !slices.Equal(kinds, want) || notes[0].Provider != "mx.example.com" || !strings.Contains(notes[7].Reason, "key") || !strings.Contains(notes[8].Reason, "end within") {
+		t.Errorf("notes %q, want %q, each with its path or override and a reason", kinds, want)
+	}
+}
+
+func TestRestoreClampsAPause(t *testing.T) {
+	clk := newClock()
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Now = clk.Now
+	last := clk.Now().Add(carrier.MaxSignalPause)
+	notes := mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{
+		{Provider: "mx.example.com", Limit: 1, Until: clk.Now().Add(2400 * time.Hour)},
+		{Provider: "mx.example.org", Limit: 1, Until: last},
+	}})
+	ps := e.Paths()
+	if !ps[0].Until.Equal(last) || !ps[1].Until.Equal(last) {
+		t.Errorf("pauses until %s and %s, want both at %s", ps[0].Until, ps[1].Until, last)
+	}
+	if len(notes) != 1 || notes[0].Kind != carrier.NotePauseClamped || notes[0].Provider != "mx.example.com" {
+		t.Errorf("notes %+v, want the 100-day pause clamped", notes)
+	}
+	if carrier.MaxSignalPause != 2*time.Hour {
+		t.Errorf("MaxSignalPause %s, want the longest rule pause, 2h", carrier.MaxSignalPause)
+	}
+}
+
+func TestRestoreRefusesAnotherVersion(t *testing.T) {
+	e := engine(newFakeMX(t), &memQueue{})
+	for _, v := range []int{0, carrier.SnapshotVersion + 1} {
+		s := carrier.Snapshot{Version: v, Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: 1}},
+			Overrides: []carrier.Override{{ID: "o", Pause: true, Reason: "x", Until: time.Now().Add(time.Hour)}}}
+		if _, err := e.Restore(s); !errors.Is(err, carrier.ErrSnapshotVersion) {
+			t.Errorf("version %d: %v, want ErrSnapshotVersion", v, err)
+		}
+	}
+	if len(e.Paths()) != 0 || len(e.Overrides()) != 0 {
+		t.Errorf("paths %+v, overrides %+v after refused snapshots, want none", e.Paths(), e.Overrides())
+	}
+}
+
+func TestSnapshotCarriesVersionAndTime(t *testing.T) {
+	clk := newClock()
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Now = clk.Now
+	if s := e.Snapshot(); s.Version != carrier.SnapshotVersion || !s.At.Equal(clk.Now()) {
+		t.Errorf("snapshot version %d at %s, want %d at %s", s.Version, s.At, carrier.SnapshotVersion, clk.Now())
+	}
 }
 
 func TestSnapshotOrder(t *testing.T) {
 	e := engine(newFakeMX(t), &memQueue{})
 	b, a := netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("192.0.2.1")
-	e.Restore(carrier.Snapshot{Paths: []carrier.PathState{{Source: b, Provider: "a"}, {Source: a, Provider: "z"}, {Source: a, Provider: "b"}}})
+	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{{Source: b, Provider: "a"}, {Source: a, Provider: "z"}, {Source: a, Provider: "b"}}})
 	s := e.Snapshot().Paths
 	if len(s) != 3 || s[0].Source != a || s[0].Provider != "b" || s[1].Provider != "z" || s[2].Source != b {
 		t.Errorf("snapshot %+v, want ordered by source then provider", s)
@@ -111,7 +167,7 @@ func TestRestoreKeepsCleanCount(t *testing.T) {
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	var rec transitions
 	e.OnTransition = rec.add
-	e.Restore(carrier.Snapshot{Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: 2, Clean: 1}}})
+	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: 2, Clean: 1}}})
 	if p := path(t, e); p.Limit != 2 {
 		t.Fatalf("path %+v, want the restored limit", p)
 	}
@@ -135,12 +191,29 @@ func TestRestoreStartsANonFiniteRateAtTheCeiling(t *testing.T) {
 	for _, rate := range []float64{math.NaN(), math.Inf(1)} {
 		e := engine(newFakeMX(t), &memQueue{})
 		e.Rate = func(netip.Addr, string) float64 { return 10 }
-		e.Restore(carrier.Snapshot{Paths: []carrier.PathState{{Provider: "mx.example.com", Rate: rate}}})
+		mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{{Provider: "mx.example.com", Rate: rate}}})
 		if _, err := json.Marshal(e.Snapshot()); err != nil {
 			t.Fatalf("rate %v: the snapshot does not marshal: %v", rate, err)
 		}
 		if p := path(t, e); p.Rate != 10 {
 			t.Errorf("rate %v restored as %v, want the ceiling 10", rate, p.Rate)
 		}
+	}
+}
+
+func mustRestore(t *testing.T, e *carrier.Engine, s carrier.Snapshot) []carrier.RestoreNote {
+	t.Helper()
+	notes, err := e.Restore(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return notes
+}
+
+func TestRestoreResetsANegativeCleanCount(t *testing.T) {
+	e := engine(newFakeMX(t), &memQueue{})
+	notes := mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: 2, Clean: -1}}})
+	if len(notes) != 1 || notes[0].Kind != carrier.NoteLimitReset {
+		t.Errorf("notes %+v, want the negative clean count reported", notes)
 	}
 }

@@ -52,10 +52,11 @@ Instructions for coding agents working on this repository.
   (`Engine.TLSPolicy`); `deliver` filters the hosts of an enforced policy,
   `session` dials it with `TLSRequired` and sets the result, and
   `acquire` reuses only a verified session for it.
-- `snapshot.go`: `Snapshot` (paths and overrides), `PathState`,
-  `Engine.Snapshot` and `Restore`. A new field of `controller`,
-  `rateCtl` or `pool` that a restart must keep goes into `PathState` in
-  the same change; the deferral window and the
+- `snapshot.go`: `Snapshot` (version, time, paths and overrides),
+  `PathState`, `RestoreNote`, `MaxSignalPause`, `Engine.Snapshot` and
+  `Restore`. A new field of `controller`, `rateCtl` or `pool` that a
+  restart must keep goes into `PathState` in the same change, and a field
+  that changes meaning bumps `SnapshotVersion`; the deferral window and the
   GCRA arrival time are left out on purpose.
 - `queuetest/`: `Run`, the conformance suite of the `Queue` contract,
   and `Harness`; `queuetest_test.go` runs it on an in-memory reference
