@@ -98,7 +98,20 @@ message, so the Engine does not resend it within the attempt and sets
 `Outcome.Uncertain` on the deferral. Retrying it later risks a duplicate,
 as any MTA does in that window (RFC 5321 section 6.1); the queue may hold
 it for a person instead. Carrier does not deliver exactly once.
-`queuetest.Run` checks an implementation against this contract:
+
+`Once` calls `Record` up to `RecordTries` (3) times for an outcome, each
+within `RecordTimeout` (10s), so `Record` must be idempotent: the same
+outcome may arrive twice. A delivered or bounced outcome ends the item
+even when it arrives after the lease ran out and another claim took the
+item, and a deferral recorded after it does not bring the item back.
+When every try fails, `Engine.OnRecordError` receives the item and its
+outcome, so the caller can keep it (a local spool) and record it later;
+otherwise the item is claimed again once its lease runs out, and a
+delivered one is delivered twice.
+
+`queuetest.Run` checks an implementation against this contract
+(`Harness.Expire`, which ends a claim's lease now, enables the case of a
+late delivery):
 
 ```go
 func TestQueue(t *testing.T) {

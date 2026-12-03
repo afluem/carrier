@@ -384,23 +384,59 @@ func TestEngineAfterClose(t *testing.T) {
 	}
 }
 
-type failingQueue struct{ memQueue }
+type failingQueue struct {
+	memQueue
+	mu        sync.Mutex
+	fails     int
+	tries     int
+	unbounded int
+}
 
-func (q *failingQueue) Record(context.Context, carrier.Item, carrier.Outcome) error {
-	return errors.New("database is down")
+func (q *failingQueue) Record(ctx context.Context, it carrier.Item, out carrier.Outcome) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.tries++
+	if d, ok := ctx.Deadline(); !ok || time.Until(d) > carrier.RecordTimeout {
+		q.unbounded++
+	}
+	if q.fails < 0 || q.tries <= q.fails {
+		return errors.New("database is down")
+	}
+	return q.memQueue.Record(ctx, it, out)
 }
 
 func TestEngineLogsRecordFailure(t *testing.T) {
 	mx := newFakeMX(t)
 	var buf bytes.Buffer
-	q := &failingQueue{memQueue{items: items(1, "example.com")}}
+	q := &failingQueue{memQueue: memQueue{items: items(1, "example.com")}, fails: -1}
 	e := engine(mx, q)
 	e.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	var got []carrier.Outcome
+	e.OnRecordError = func(it carrier.Item, out carrier.Outcome, err error) {
+		if it.ID == "0" && err != nil && strings.Contains(err.Error(), "database is down") {
+			got = append(got, out)
+		}
+	}
 	if _, err := e.Once(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "carrier: record") || !strings.Contains(buf.String(), "database is down") {
 		t.Errorf("log %q, want the record failure", buf.String())
+	}
+	if q.tries != carrier.RecordTries || len(got) != 1 || got[0].Status != carrier.StatusDelivered {
+		t.Errorf("tries %d, hook %+v; want %d tries, then the delivered outcome to the hook once", q.tries, got, carrier.RecordTries)
+	}
+}
+
+func TestEngineRetriesRecord(t *testing.T) {
+	q := &failingQueue{memQueue: memQueue{items: items(1, "example.com")}, fails: carrier.RecordTries - 1}
+	e := engine(newFakeMX(t), q)
+	e.OnRecordError = func(carrier.Item, carrier.Outcome, error) { t.Error("OnRecordError after a retry succeeded") }
+	if _, err := e.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if q.tries != carrier.RecordTries || len(q.outcomes) != 1 || q.outcomes["0"].Status != carrier.StatusDelivered || q.unbounded != 0 {
+		t.Errorf("tries %d, outcomes %+v, unbounded %d; want the last retry, each within RecordTimeout, to record the delivery", q.tries, q.outcomes, q.unbounded)
 	}
 }
 

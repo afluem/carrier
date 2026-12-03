@@ -15,7 +15,8 @@ Instructions for coding agents working on this repository.
 - `session.go`: `Dialer`, `TLSMode`, `Session` (`Dial`, `Send`, `Reset`,
   `Close`), `Result`, `Refusal`, `Verify`.
 - `mx.go`: `Resolver`, `MailHosts`.
-- `engine.go`: `Engine` (`Run`, `Once`, `Deliver`, `Close`), `Queue`,
+- `engine.go`: `Engine` (`Run`, `Once`, `Deliver`, `Close`; `record`
+  retries `Queue.Record`, then `OnRecordError`), `Queue`,
   `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`, and the
   session pool (after `Close`, `Engine.closed` makes `release` close
   every session until `Run`): one `pool` per (`Source.Addr`, provider) with its open
@@ -66,7 +67,7 @@ Instructions for coding agents working on this repository.
   that changes meaning bumps `SnapshotVersion`; the deferral window and the
   GCRA arrival time are left out on purpose.
 - `queuetest/`: `Run`, the conformance suite of the `Queue` contract,
-  and `Harness`; `queuetest_test.go` runs it on an in-memory reference
+  and `Harness` (`Expire` optional: its cases skip without it); `queuetest_test.go` runs it on an in-memory reference
   queue. A change to the contract in `Queue`'s doc changes the suite in
   the same commit.
 - `fakemx_test.go`: `fakeMX`, a scripted SMTP server on 127.0.0.1 whose

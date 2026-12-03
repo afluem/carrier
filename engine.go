@@ -22,8 +22,12 @@ const (
 	DefaultMessagesPerSession = 10
 	DefaultIdleTimeout        = 30 * time.Second
 	DefaultPathTTL            = 24 * time.Hour
-	DefaultBatch              = 100
-	DefaultInterval           = time.Second
+	// RecordTries is how many times Once calls Queue.Record for one
+	// outcome, each within RecordTimeout, before OnRecordError.
+	RecordTries     = 3
+	RecordTimeout   = 10 * time.Second
+	DefaultBatch    = 100
+	DefaultInterval = time.Second
 )
 
 // Source is where a message leaves from.
@@ -60,7 +64,11 @@ type Queue interface {
 	// A delivered or bounced item is never claimed again; a deferred item
 	// is due again at Outcome.NotBefore when set, else when the queue's
 	// own backoff says. An Outcome.Uncertain item may already be with its
-	// recipients; whether to retry it is the queue's choice.
+	// recipients; whether to retry it is the queue's choice. Record is
+	// idempotent: the Engine retries it after an error, so the same outcome
+	// may come twice. A delivered or bounced outcome ends the item even
+	// after its lease ran out and another claim took it, and a deferred
+	// outcome recorded after it does not bring the item back.
 	Record(ctx context.Context, item Item, out Outcome) error
 }
 
@@ -255,6 +263,11 @@ type Engine struct {
 	Interval time.Duration
 	Now      func() time.Time
 	Log      *slog.Logger
+	// OnRecordError receives an outcome that Queue.Record refused
+	// RecordTries times, so the caller can keep it (a local spool) and
+	// record it later; the item may be claimed again once its lease runs
+	// out, and a delivered one delivered twice.
+	OnRecordError func(Item, Outcome, error)
 
 	mu        sync.Mutex
 	pools     map[poolKey]*pool
@@ -354,13 +367,36 @@ func (e *Engine) Once(ctx context.Context) (int, error) {
 	for _, it := range items {
 		wg.Go(func() {
 			out := e.Deliver(ctx, it)
-			if err := e.Queue.Record(context.WithoutCancel(ctx), it, out); err != nil {
-				e.log().Error("carrier: record", "item", it.ID, "error", err)
-			}
+			e.record(context.WithoutCancel(ctx), it, out)
 		})
 	}
 	wg.Wait()
 	return len(items), nil
+}
+
+// recordBackoff is the wait before each retry of Record.
+var recordBackoff = [RecordTries - 1]time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
+
+// record stores out with Queue.Record, retrying RecordTries times, and
+// hands a last failure to OnRecordError.
+func (e *Engine) record(ctx context.Context, it Item, out Outcome) {
+	var err error
+	for try := range RecordTries {
+		if try > 0 {
+			time.Sleep(recordBackoff[try-1])
+		}
+		tctx, cancel := context.WithTimeout(ctx, RecordTimeout)
+		err = e.Queue.Record(tctx, it, out)
+		cancel()
+		if err == nil {
+			return
+		}
+		e.log().Warn("carrier: record", "item", it.ID, "try", try+1, "error", err)
+	}
+	e.log().Error("carrier: record", "item", it.ID, "status", out.Status, "error", err)
+	if e.OnRecordError != nil {
+		e.OnRecordError(it, out, err)
+	}
 }
 
 // Close ends every idle session with QUIT, and each session in use when

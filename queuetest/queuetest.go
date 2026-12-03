@@ -25,13 +25,18 @@ type Harness struct {
 	Queue carrier.Queue
 	// Add stores item, due now, and returns the ID the queue gave it.
 	Add func(ctx context.Context, item carrier.Item) (string, error)
+	// Expire ends the lease of a claimed item now, as its timeout would,
+	// so it can be claimed again. Nil skips the subtests that need it.
+	Expire func(ctx context.Context, id string) error
 }
 
 // Run checks the contract on a new Harness from open for each subtest:
 // Claim hands out at most max due items and never one item to two
 // claimers; an item comes back as it was added; a delivered or bounced
 // item is never claimed again; a deferred item is claimed again from its
-// Outcome.NotBefore, not before.
+// Outcome.NotBefore, not before; the same outcome recorded twice is
+// stored once; and, with Expire, a delivered outcome recorded after the
+// lease ran out ends the item, past a deferred one from the later claim.
 func Run(t *testing.T, open func(t *testing.T) Harness) {
 	t.Run("empty", func(t *testing.T) {
 		h := open(t)
@@ -107,6 +112,37 @@ func Run(t *testing.T, open func(t *testing.T) Harness) {
 			}
 		})
 	}
+	t.Run("recorded twice", func(t *testing.T) {
+		h := open(t)
+		add(t, h, 1)
+		it := claim(t, h, 1)[0]
+		out := carrier.Outcome{Status: carrier.StatusDelivered}
+		record(t, h, it, out)
+		record(t, h, it, out)
+		if got := claim(t, h, 1); len(got) != 0 {
+			t.Errorf("Claim after a delivery recorded twice = %+v", got)
+		}
+	})
+	t.Run("delivered after the lease", func(t *testing.T) {
+		h := open(t)
+		if h.Expire == nil {
+			t.Skip("Harness.Expire is nil")
+		}
+		add(t, h, 1)
+		it := claim(t, h, 1)[0]
+		if err := h.Expire(t.Context(), it.ID); err != nil {
+			t.Fatal(err)
+		}
+		again := claim(t, h, 1)
+		if len(again) != 1 || again[0].ID != it.ID {
+			t.Fatalf("Claim after Expire = %+v, want %s again", again, it.ID)
+		}
+		record(t, h, it, carrier.Outcome{Status: carrier.StatusDelivered})
+		record(t, h, again[0], deferred(time.Now().Add(-time.Minute)))
+		if got := claim(t, h, 1); len(got) != 0 {
+			t.Errorf("Claim after a late delivery and a deferral = %+v, want the delivery to end the item", got)
+		}
+	})
 	t.Run("deferred waits for NotBefore", func(t *testing.T) {
 		h := open(t)
 		add(t, h, 1)

@@ -54,6 +54,9 @@ func (m *memory) Record(_ context.Context, it carrier.Item, out carrier.Outcome)
 		if e.item.ID != it.ID {
 			continue
 		}
+		if e.done {
+			return nil
+		}
 		e.claimed = false
 		e.done = out.Status != carrier.StatusDeferred
 		e.due = out.NotBefore
@@ -62,9 +65,21 @@ func (m *memory) Record(_ context.Context, it carrier.Item, out carrier.Outcome)
 	return fmt.Errorf("no item %s", it.ID)
 }
 
+func (m *memory) expire(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.entries {
+		if e.item.ID == id {
+			e.claimed = false
+			return nil
+		}
+	}
+	return fmt.Errorf("no item %s", id)
+}
+
 func TestMemory(t *testing.T) {
 	queuetest.Run(t, func(*testing.T) queuetest.Harness {
 		m := &memory{}
-		return queuetest.Harness{Queue: m, Add: m.add}
+		return queuetest.Harness{Queue: m, Add: m.add, Expire: m.expire}
 	})
 }
