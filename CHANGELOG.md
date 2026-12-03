@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0](https://github.com/afluem/carrier/compare/v0.3.0...v0.4.0) (2026-12-03)
+
+
+### Added
+
+* add an in-memory queue as memqueue ([d8a5be0](https://github.com/afluem/carrier/commit/d8a5be0a97dbaebd96b212e9474779197f2be842))
+* add spoolqueue, a durable queue on disk ([1503895](https://github.com/afluem/carrier/commit/150389552ecaf0cc4408b23106090bfc01ee7a90))
+* add sqlqueue, a PostgreSQL queue ([66fa99e](https://github.com/afluem/carrier/commit/66fa99e40fe9b8d3255b6fb219717aa6f1bf8685))
+
 ## [0.3.0](https://github.com/afluem/carrier/compare/v0.2.0...v0.3.0) (2026-12-03)
 
 
