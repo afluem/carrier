@@ -1118,14 +1118,16 @@ func (e *Engine) pool(key poolKey) *pool {
 // sweepEvery is the least time between two sweeps from Run.
 const sweepEvery = time.Minute
 
-// sweep forgets the paths prune finds, at most once per sweepEvery unless
-// always, and emits their transitions.
+// sweep closes the idle sessions past IdleTimeout and forgets the paths
+// unused for PathTTL with no session, pause or override left, at most
+// once per sweepEvery unless always, and emits their transitions.
 func (e *Engine) sweep(always bool) {
 	type gone struct {
 		key poolKey
 		ts  []Transition
 	}
 	var out []gone
+	var stale []*conn
 	e.mu.Lock()
 	now := e.now()
 	if always || now.Sub(e.swept) >= sweepEvery {
@@ -1135,6 +1137,16 @@ func (e *Engine) sweep(always bool) {
 			ttl = DefaultPathTTL
 		}
 		for k, p := range e.pools {
+			kept := p.idle[:0]
+			for _, c := range p.idle {
+				if now.Sub(c.used) >= e.idleTimeout() {
+					stale = append(stale, c)
+					p.open--
+					continue
+				}
+				kept = append(kept, c)
+			}
+			p.idle = kept
 			if p.open > 0 || now.Sub(p.used) < ttl {
 				continue
 			}
@@ -1154,6 +1166,9 @@ func (e *Engine) sweep(always bool) {
 		}
 	}
 	e.mu.Unlock()
+	for _, c := range stale {
+		_ = c.s.Close()
+	}
 	for _, g := range out {
 		e.emit(g.key, g.ts)
 	}

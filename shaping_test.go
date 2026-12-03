@@ -518,11 +518,11 @@ func TestPathsInUseAreKept(t *testing.T) {
 	t.Run("session", func(t *testing.T) {
 		clk := newClock()
 		e := engine(carriertest.NewMX(t), &memQueue{})
-		e.Now, e.PathTTL = clk.Now, time.Minute
+		e.Now, e.PathTTL, e.IdleTimeout = clk.Now, time.Minute, 2*time.Hour
 		e.Deliver(t.Context(), items(1, "example.com")[0])
 		clk.Add(time.Hour)
 		if p := e.Paths(); len(p) != 1 || p[0].Idle != 1 {
-			t.Errorf("paths %+v, want a path with an idle session kept", p)
+			t.Errorf("paths %+v, want a path with an idle session within IdleTimeout kept", p)
 		}
 	})
 }
@@ -711,5 +711,32 @@ func TestConcurrentThrottlesCutTheRateOnce(t *testing.T) {
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	if p := path(t, e); p.Rate != 25 {
 		t.Errorf("rate %v after a throttle past the pause, want a second cut to 25", p.Rate)
+	}
+}
+
+func TestSweepClosesIdleSessions(t *testing.T) {
+	clk := newClock()
+	mx := carriertest.NewMX(t)
+	e := engine(mx, &memQueue{})
+	e.Now, e.PathTTL = clk.Now, time.Hour
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	clk.Add(carrier.DefaultIdleTimeout - time.Second)
+	if p := path(t, e); p.Open != 1 || p.Idle != 1 {
+		t.Fatalf("path %+v, want the session kept within IdleTimeout", p)
+	}
+	clk.Add(time.Second)
+	if p := path(t, e); p.Open != 0 || p.Idle != 0 {
+		t.Fatalf("path %+v, want the idle session closed past IdleTimeout", p)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for mx.Count("QUIT") != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := mx.Count("QUIT"); n != 1 {
+		t.Errorf("%d QUIT, want the idle session ended with QUIT", n)
+	}
+	clk.Add(time.Hour)
+	if p := e.Paths(); len(p) != 0 {
+		t.Errorf("paths %+v, want the path forgotten once its session closed and PathTTL passed", p)
 	}
 }

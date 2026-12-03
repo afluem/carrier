@@ -35,7 +35,8 @@ Instructions for coding agents working on this repository.
   controllers and the overrides that hold it into `limits` and reports the
   difference from the last `limits` seen as a `Transition`, so every
   change (a signal, a ramp step, a pause or override that ended) is
-  emitted once. `sweep` forgets a path unused for `PathTTL` with no
+  emitted once. `sweep` closes idle sessions past `IdleTimeout` (as
+  `acquire` does on use), then forgets a path unused for `PathTTL` with no
   session, pause or override (`pool.used`, set by `pool`), emitting
   `path-pruned`; `Run`, `Paths` and `Snapshot` call it. `admit` takes the item's rate token (and returns what it spent, which `refund` gives back when `Engine.Admit` defers) after the MX
   lookup, which names the provider, and before any address lookup or

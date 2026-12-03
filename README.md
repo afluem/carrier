@@ -197,7 +197,10 @@ err := e.Run(ctx)
   127.0.0.1 pass `carriertest.AnyDestination`.
 - Sessions stay open between messages to the same host and address from
   the same `Source.Addr`, up to `MessagesPerSession` (10) each and
-  `IdleTimeout` (30s) between them. A refused message (at DATA or after
+  `IdleTimeout` (30s) between them; an idle session past it is closed
+  with QUIT on its path's next use or at the next sweep (`Run` once a
+  minute, `Paths` and `Snapshot` on each call), whichever comes first,
+  so a path used once holds no socket. A refused message (at DATA or after
   it) closes its session; a reused session that the server dropped is
   replaced once.
 - `Run` ends with `Close`, which sends QUIT on every idle session and on
