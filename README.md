@@ -54,6 +54,12 @@ What a session does:
 - EHLO, falling back to HELO when the server refuses EHLO. A HELO name
   with a space, a control character or a non-ASCII byte is refused before
   the connection (`ErrAddress`), so it cannot inject a command.
+- The message on the wire: a bare LF becomes CRLF and a dot at the start
+  of a line is doubled; a carriage return not followed by a line feed is
+  refused before MAIL as a permanent `ErrBareCR` (RFC 5321 section
+  2.3.8), since a receiver that ends the data on it would take a second,
+  smuggled message from the same connection. Carrier does not rewrite
+  it: the body may be DKIM-signed.
 - `SIZE` (refuses a message over the announced size before MAIL),
   `8BITMIME` (`BODY=8BITMIME` for an 8-bit message) and `SMTPUTF8` (a
   non-ASCII address needs it).
@@ -87,7 +93,7 @@ JSON with the cause's message (`Error` keeps `Err` as text):
 | `dns` | MX or address lookup failed, null MX, no host of the source's family |
 | `tls-policy-lookup` | `Engine.TLSPolicy` failed |
 | `tls-policy` | the enforced TLS policy names no mail host (`ErrPolicyHosts`) |
-| `invalid` | an address or the HELO name cannot go in a command (`ErrAddress`) |
+| `invalid` | an address or the HELO name cannot go in a command (`ErrAddress`), or the message holds a bare CR (`ErrBareCR`) |
 | `canceled` | the context ended the attempt |
 | `timeout` | no session on the path was free within `AttemptTimeout` (`ErrAttemptTimeout`) |
 

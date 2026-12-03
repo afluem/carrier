@@ -152,6 +152,11 @@ var (
 	// ErrAddress: an address or the HELO name holds a character an SMTP
 	// command cannot carry.
 	ErrAddress = errors.New("carrier: invalid address")
+	// ErrBareCR: the message holds a carriage return not followed by a
+	// line feed, which SMTP forbids (RFC 5321 section 2.3.8) and which a
+	// receiver that ends the data on it would read as the end of the
+	// message (SMTP smuggling).
+	ErrBareCR = errors.New("carrier: the message holds a bare carriage return")
 	// ErrClosed: the session is closed or broken and takes no more
 	// transactions.
 	ErrClosed = errors.New("carrier: the session is closed")

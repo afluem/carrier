@@ -353,6 +353,26 @@ func TestMailParameters(t *testing.T) {
 			t.Error("MAIL was sent for an invalid address")
 		}
 	})
+	t.Run("bare CR", func(t *testing.T) {
+		mx := carriertest.NewMX(t)
+		s := dial(t, dialer(mx), mx)
+		for _, body := range []string{"a\r.\r\nb\r\n", "a\rb\r\n", "a\r\nb\r"} {
+			m := message()
+			m.Raw = []byte("Subject: x\r\n\r\n" + body)
+			_, err := s.Send(t.Context(), m)
+			if e := asError(t, err); !errors.Is(err, carrier.ErrBareCR) || e.Temporary || e.Session {
+				t.Errorf("body %q: error %v, want a permanent ErrBareCR", body, err)
+			}
+		}
+		if slices.ContainsFunc(mx.Lines(), func(l string) bool { return strings.HasPrefix(l, "MAIL") }) {
+			t.Error("MAIL was sent for a message with a bare CR")
+		}
+		m := message()
+		m.Raw = []byte("Subject: x\r\n\r\nline one\nline two\r\n")
+		if _, err := s.Send(t.Context(), m); err != nil || !s.Usable() {
+			t.Errorf("Send with bare LF after the refusals: %v, usable %v; want sent on the same session", err, s.Usable())
+		}
+	})
 	t.Run("null reverse path", func(t *testing.T) {
 		mx := carriertest.NewMX(t)
 		s := dial(t, dialer(mx), mx)

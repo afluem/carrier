@@ -943,3 +943,13 @@ func TestShutdownLetsAStartedTransactionFinish(t *testing.T) {
 		})
 	}
 }
+
+func TestABareCRBouncesAsInvalid(t *testing.T) {
+	mx := carriertest.NewMX(t)
+	it := items(1, "example.com")[0]
+	it.Message.Raw = []byte("Subject: x\r\n\r\na\r.\r\nMAIL FROM:<x@example.net>\r\n")
+	out := engine(mx, &memQueue{}).Deliver(t.Context(), it)
+	if out.Status != carrier.StatusBounced || out.Reason != carrier.ReasonInvalid || !errors.Is(out.Err, carrier.ErrBareCR) || mx.Count("MAIL") != 0 {
+		t.Errorf("outcome %s %s %v, %d MAIL; want bounced as invalid before MAIL", out.Status, out.Reason, out.Err, mx.Count("MAIL"))
+	}
+}

@@ -299,7 +299,8 @@ var queuedAs = regexp.MustCompile(`(?i)\bqueued as ([A-Za-z0-9._-]+)`)
 // It returns an *Error when the server took
 // the message for no recipient: a refused MAIL, every recipient refused
 // (the first temporary refusal, else the last), a refused DATA or a
-// refused message. After a
+// refused message; a Raw with a bare CR is refused before MAIL
+// (ErrBareCR), permanent. After a
 // failure with a reply, Reset readies the session for the next message;
 // a failure without one breaks the session.
 func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
@@ -313,6 +314,9 @@ func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
 		if strings.ContainsAny(a, "\r\n<> \t") || strings.ContainsFunc(a, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return Result{}, &Error{Stage: bounce.StageMAIL, Err: fmt.Errorf("%w: %q", ErrAddress, a)}
 		}
+	}
+	if i := bareCR(m.Raw); i >= 0 {
+		return Result{}, &Error{Stage: bounce.StageMessage, Err: fmt.Errorf("%w at byte %d", ErrBareCR, i)}
 	}
 	mail := "MAIL FROM:<" + m.From + ">"
 	if size, ok := s.ext["SIZE"]; ok {
@@ -502,6 +506,17 @@ func Verify(state tls.ConnectionState, host string, roots *x509.CertPool) error 
 	}
 	_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: host, Intermediates: inter, Roots: roots})
 	return err
+}
+
+// bareCR returns the offset of the first CR in b not followed by LF, or
+// -1.
+func bareCR(b []byte) int {
+	for i, c := range b {
+		if c == '\r' && (i+1 == len(b) || b[i+1] != '\n') {
+			return i
+		}
+	}
+	return -1
 }
 
 func ascii(b []byte) bool {

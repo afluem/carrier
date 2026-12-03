@@ -122,6 +122,8 @@ Instructions for coding agents working on this repository.
   one. The step that decides an outcome before a session sets it
   (`deliver`); `reasonOf` derives the rest from `Err`.
 - The trace never holds the message body.
+- `Send` refuses a `Raw` with a bare CR (`ErrBareCR`, permanent, before
+  MAIL) and never rewrites the body, which may be DKIM-signed.
 - Every shaping rule carries its source: a receiver's documentation URL,
   `practice` or `proposal`. A rule matches codes and provider tokens, never
   free reply text alone, except the generic "too many connections".

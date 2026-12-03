@@ -113,7 +113,7 @@ const (
 	// domain (ErrPolicyHosts).
 	ReasonPolicy Reason = "tls-policy"
 	// ReasonInvalid: an address or the HELO name cannot go in an SMTP
-	// command (ErrAddress).
+	// command (ErrAddress), or the message holds a bare CR (ErrBareCR).
 	ReasonInvalid Reason = "invalid"
 	// ReasonCanceled: the context ended the attempt.
 	ReasonCanceled Reason = "canceled"
@@ -1061,7 +1061,7 @@ func reasonOf(out Outcome) (Reason, string) {
 		return ReasonTimeout, ""
 	case errors.Is(out.Err, context.Canceled), errors.Is(out.Err, context.DeadlineExceeded):
 		return ReasonCanceled, ""
-	case errors.Is(out.Err, ErrAddress):
+	case errors.Is(out.Err, ErrAddress), errors.Is(out.Err, ErrBareCR):
 		return ReasonInvalid, ""
 	case out.Err != nil && out.Err.Reply.Code != 0:
 		return ReasonRefused, ""
