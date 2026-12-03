@@ -17,6 +17,9 @@ Instructions for coding agents working on this repository.
   text layer only (`setText`, again after STARTTLS), which `cmd` and
   `read` reset to `MaxReply` before each reply.
 - `mx.go`: `Resolver`, `MailHosts`.
+- `destination.go`: `PublicOnly`, the default of `Engine.Destination`,
+  and `ErrDestination`; `deliver` checks each address before
+  `attempt`, so a refused one opens no session and feeds no controller.
 - `engine.go`: `Engine` (`Run`, a rolling claim that counts the items in
   flight with a semaphore; `Once`; `Deliver`; `Close`; `handle` delivers
   and calls `record`, which retries `Queue.Record`, then
@@ -82,7 +85,7 @@ Instructions for coding agents working on this repository.
   through `MX.Dial` (for `Dialer.DialContext`), whose `Reply` hook
   answers any command line (or `.` for the end of data) and can `hang`,
   `close`, `reset`, `Drop` and `BreakTLS`, counting connections and the
-  peak open at once; `Resolver` from maps; `Clock` (`Add` fires its
+  peak open at once; `Resolver` from maps; `AnyDestination`; `Clock` (`Add` fires its
   `After` waiters, `Waiting` counts them); `Recorder`, an `OnTransition`;
   `Certificate`, a test CA and server certificate. It is public API: a
   change keeps compatibility like the root package.
@@ -157,5 +160,7 @@ Instructions for coding agents working on this repository.
   coordinator the Engine requires. `Outcome.Signal` is how a
   domain-scope signal reaches it.
 - Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)
-  and talk only to `carriertest.MX` (127.0.0.1 or `MX.Dial`).
+  and talk only to `carriertest.MX` (127.0.0.1 or `MX.Dial`); an Engine
+  that dials it sets `Destination: carriertest.AnyDestination`, since
+  `PublicOnly` refuses both.
 - Doc comments on exported identifiers; no other code comments.

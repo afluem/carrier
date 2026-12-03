@@ -68,7 +68,8 @@ func engine(mx *carriertest.MX, q carrier.Queue) *carrier.Engine {
 			MX: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}},
 			IP: map[string][]netip.Addr{"mx.example.com": {local}},
 		},
-		Dialer: *dialer(mx),
+		Dialer:      *dialer(mx),
+		Destination: carriertest.AnyDestination,
 	}
 }
 
@@ -478,7 +479,8 @@ func TestALostReplyAfterTheDataIsNotResent(t *testing.T) {
 				MX: map[string][]*net.MX{"example.com": {{Host: "mx1.example.com.", Pref: 10}, {Host: "mx2.example.com.", Pref: 20}}},
 				IP: map[string][]netip.Addr{"mx1.example.com": {local}, "mx2.example.com": {local}},
 			},
-			Dialer: *dialer(mx),
+			Dialer:      *dialer(mx),
+			Destination: carriertest.AnyDestination,
 		}
 	}
 	for _, tc := range []struct {

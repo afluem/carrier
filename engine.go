@@ -124,6 +124,11 @@ const (
 	// ReasonInvalid: an address or the HELO name cannot go in an SMTP
 	// command (ErrAddress), or the message holds a bare CR (ErrBareCR).
 	ReasonInvalid Reason = "invalid"
+	// ReasonDestination: Engine.Destination refused every address of the
+	// domain's mail hosts (ErrDestination), such as an MX pointing at a
+	// private address; a failed session to an allowed address takes
+	// precedence.
+	ReasonDestination Reason = "destination"
 	// ReasonCanceled: the context ended the attempt.
 	ReasonCanceled Reason = "canceled"
 	// ReasonTimeout: no session was free within Engine.AttemptTimeout
@@ -265,6 +270,13 @@ type Engine struct {
 	// RampInterval after its pause raises it by RateStep, back to the
 	// ceiling.
 	Rate func(source netip.Addr, provider string) float64
+	// Destination says whether the Engine may connect to the address of a
+	// mail host; nil is PublicOnly. Anyone who controls a recipient
+	// domain chooses its MX addresses, so a refused address is skipped
+	// without a connection or a signal, and an attempt with no address
+	// left is deferred with ReasonDestination. Set it to allow private
+	// relays or a test server on 127.0.0.1.
+	Destination func(netip.Addr) bool
 	// TLSPolicy, when set, returns the TLS policy of a recipient domain,
 	// such as its cached MTA-STS policy, or nil for none. An enforced
 	// policy limits delivery to the hosts it names over TLSRequired; an
@@ -588,6 +600,13 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 			continue
 		}
 		for _, addr := range addrs {
+			if !e.destination(addr) {
+				if len(out.Sessions) == 0 {
+					out.Status, out.Reason = StatusDeferred, ""
+					out.Err = &Error{Stage: bounce.StageConnect, Temporary: true, Session: true, Err: fmt.Errorf("%w: %s of %s", ErrDestination, addr, host)}
+				}
+				continue
+			}
 			final := e.attempt(ctx, item, r, host, addr, &out)
 			if final {
 				return out
@@ -1070,6 +1089,8 @@ func reasonOf(out Outcome) (Reason, string) {
 		return ReasonTimeout, ""
 	case errors.Is(out.Err, context.Canceled), errors.Is(out.Err, context.DeadlineExceeded):
 		return ReasonCanceled, ""
+	case errors.Is(out.Err, ErrDestination):
+		return ReasonDestination, ""
 	case errors.Is(out.Err, ErrAddress), errors.Is(out.Err, ErrBareCR):
 		return ReasonInvalid, ""
 	case out.Err != nil && out.Err.Reply.Code != 0:
@@ -1194,6 +1215,13 @@ func (e *Engine) newID() string {
 	defer e.rmu.Unlock()
 	binary.BigEndian.PutUint64(id, e.Rand.Uint64())
 	return hex.EncodeToString(id)
+}
+
+func (e *Engine) destination(addr netip.Addr) bool {
+	if e.Destination == nil {
+		return PublicOnly(addr)
+	}
+	return e.Destination(addr)
 }
 
 func (e *Engine) log() *slog.Logger {

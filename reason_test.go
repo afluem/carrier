@@ -123,6 +123,10 @@ func TestEveryOutcomeSaysWhy(t *testing.T) {
 			}
 			return ""
 		}, reason: carrier.ReasonInvalid, provider: "mx.example.com", cold: true},
+		{name: "destination", cold: true, setup: func(e *carrier.Engine, _ *carriertest.Clock) string {
+			e.Destination = nil
+			return ""
+		}, reason: carrier.ReasonDestination, provider: "mx.example.com"},
 		{name: "canceled on a new session", cold: true, ctx: func(ctx context.Context) context.Context {
 			ctx, cancel := context.WithCancel(ctx)
 			cancel()

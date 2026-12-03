@@ -98,6 +98,7 @@ JSON with the cause's message (`Error` keeps `Err` as text):
 | `tls-policy-lookup` | `Engine.TLSPolicy` failed |
 | `tls-policy` | the enforced TLS policy names no mail host (`ErrPolicyHosts`) |
 | `invalid` | an address or the HELO name cannot go in a command (`ErrAddress`), or the message holds a bare CR (`ErrBareCR`) |
+| `destination` | `Engine.Destination` refused every address of the mail hosts (`ErrDestination`) |
 | `canceled` | the context ended the attempt |
 | `timeout` | no session on the path was free within `AttemptTimeout` (`ErrAttemptTimeout`) |
 
@@ -181,6 +182,19 @@ err := e.Run(ctx)
 - Each item goes to the mail hosts of its domain by preference, each
   address in turn, from the addresses of its `Source`'s family; a failed
   session tries the next address, and a reply to the message decides.
+- Destinations: whoever controls a recipient domain chooses its MX
+  addresses, so the Engine connects only to the addresses
+  `Engine.Destination` allows, `carrier.PublicOnly` when nil. It refuses
+  loopback, private (RFC 1918, `fc00::/7`), link-local (cloud metadata
+  at 169.254.169.254 included), shared, documentation, reserved and
+  multicast addresses, IPv6 prefixes that tunnel to IPv4, and a NAT64
+  address of a refused IPv4 address; an IPv4-mapped address is judged
+  as IPv4. A refused address is skipped without a connection or a
+  shaping signal; when no address is left, the item is deferred with the
+  reason `destination` (`ErrDestination`). The check is on the address
+  the Engine dials, after the lookup, so DNS rebinding cannot change it.
+  To reach a private relay, pass a function that allows it; tests on
+  127.0.0.1 pass `carriertest.AnyDestination`.
 - Sessions stay open between messages to the same host and address from
   the same `Source.Addr`, up to `MessagesPerSession` (10) each and
   `IdleTimeout` (30s) between them. A refused message (at DATA or after
@@ -244,6 +258,7 @@ e := &carrier.Engine{
 		IP: map[string][]netip.Addr{"mx.example.com": {netip.MustParseAddr("192.0.2.25")}},
 	},
 	Dialer:       carrier.Dialer{HELO: "o1.example.org", DialContext: mx.Dial},
+	Destination:  carriertest.AnyDestination,
 	Clock:        clk,
 	OnTransition: rec.Add,
 }

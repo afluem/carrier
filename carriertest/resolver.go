@@ -54,3 +54,7 @@ func (r Resolver) LookupNetIP(_ context.Context, network, host string) ([]netip.
 	}
 	return addrs, nil
 }
+
+// AnyDestination allows every address, for an Engine.Destination that
+// must reach MX on 127.0.0.1 or a documentation address.
+func AnyDestination(netip.Addr) bool { return true }

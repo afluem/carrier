@@ -37,6 +37,7 @@ func TestScenarioThrottlePauseRampWithoutSockets(t *testing.T) {
 			IP: map[string][]netip.Addr{"mx.example.com": {netip.MustParseAddr("192.0.2.25")}},
 		},
 		Dialer:       carrier.Dialer{HELO: "o1.example.org", DialContext: mx.Dial},
+		Destination:  carriertest.AnyDestination,
 		Clock:        clk,
 		OnTransition: rec.Add,
 	}
