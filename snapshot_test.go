@@ -100,9 +100,9 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 	for _, n := range notes {
 		kinds = append(kinds, string(n.Kind)+" "+n.Override)
 	}
-	want := []string{"limit-reset ", "rate-reset ", "override-dropped ended", "override-dropped too-long", "override-dropped no-reason",
-		"override-dropped nan", "override-dropped under-the-floor", "override-dropped same-key", "override-dropped same-key, ended"}
-	if !slices.Equal(kinds, want) || notes[0].Provider != "mx.example.com" || !strings.Contains(notes[7].Reason, "key") || !strings.Contains(notes[8].Reason, "end within") {
+	want := []string{"override-dropped ended", "override-dropped too-long", "override-dropped no-reason",
+		"override-dropped nan", "override-dropped under-the-floor", "override-dropped same-key", "override-dropped same-key, ended", "limit-reset ", "rate-reset "}
+	if !slices.Equal(kinds, want) || notes[7].Provider != "mx.example.com" || !strings.Contains(notes[5].Reason, "key") || !strings.Contains(notes[6].Reason, "end within") {
 		t.Errorf("notes %q, want %q, each with its path or override and a reason", kinds, want)
 	}
 }
@@ -215,5 +215,88 @@ func TestRestoreResetsANegativeCleanCount(t *testing.T) {
 	notes := mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: 2, Clean: -1}}})
 	if len(notes) != 1 || notes[0].Kind != carrier.NoteLimitReset {
 		t.Errorf("notes %+v, want the negative clean count reported", notes)
+	}
+}
+
+func TestRestoreReportsWhatChangedWhileDown(t *testing.T) {
+	throttled := false
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") && !throttled {
+				throttled = true
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 1, Actor: "operator", Reason: "warm-up", Until: clk.Now().Add(30 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := e.Snapshot()
+	snap.Overrides = append(snap.Overrides, carrier.Override{ID: "no-actor", Provider: "mx.example.com", Pause: true, Reason: "x", Until: clk.Now().Add(10 * time.Minute)})
+
+	clk.Add(time.Hour)
+	var rec transitions
+	next := engine(mx, &memQueue{})
+	next.Now, next.OnTransition = clk.Now, rec.add
+	notes := mustRestore(t, next, snap)
+	tr := rec.all()
+	if len(notes) != 1 || notes[0].Override != "no-actor" || len(tr) != 1 || tr[0].Cause != carrier.CauseOverrideExpired || tr[0].Override != o.ID || tr[0].Actor != "operator" ||
+		tr[0].From != carrier.StatePaused || tr[0].To == carrier.StatePaused || !tr[0].At.Equal(clk.Now()) {
+		t.Fatalf("notes %+v, transitions %+v; want the expiry, out of the pause, as one transition at restore", notes, tr)
+	}
+	if p := path(t, next); p.State == carrier.StatePaused || len(rec.all()) != 1 {
+		t.Errorf("path %+v, transitions %+v; want nothing more on the next look", p, rec.all())
+	}
+
+	clk.Add(-55 * time.Minute)
+	var quiet transitions
+	again := engine(mx, &memQueue{})
+	again.Now, again.OnTransition = clk.Now, quiet.add
+	mustRestore(t, again, snap)
+	if tr := quiet.all(); len(tr) != 0 {
+		t.Errorf("transitions %+v, want none when nothing changed while down", tr)
+	}
+
+	clk.Add(-time.Hour)
+	var skewed transitions
+	early := engine(mx, &memQueue{})
+	early.Now, early.OnTransition = clk.Now, skewed.add
+	mustRestore(t, early, snap)
+	path(t, early)
+	if tr := skewed.all(); len(tr) != 0 {
+		t.Errorf("transitions %+v, want none from a snapshot taken after now", tr)
+	}
+}
+
+func TestRestoreWithoutATimeEmitsNothing(t *testing.T) {
+	clk := newClock()
+	var rec transitions
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{
+		{Provider: "mx.example.com", Limit: 1, Until: clk.Now().Add(-time.Minute), Last: carrier.Signal{Class: carrier.ClassThrottle}},
+	}})
+	path(t, e)
+	if tr := rec.all(); len(tr) != 0 {
+		t.Errorf("transitions %+v, want none without Snapshot.At", tr)
+	}
+}
+
+func TestRestoreFromTheFutureDoesNotRampTheRate(t *testing.T) {
+	clk := newClock()
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Now = clk.Now
+	e.Rate = func(netip.Addr, string) float64 { return 10 }
+	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, At: clk.Now().Add(time.Hour), Paths: []carrier.PathState{
+		{Provider: "mx.example.com", Limit: 1, Rate: 1, RateStep: clk.Now()},
+	}})
+	if p := path(t, e); !near(p.Rate, 1) {
+		t.Errorf("rate %v, want 1: a snapshot taken after now must not step the rate", p.Rate)
 	}
 }

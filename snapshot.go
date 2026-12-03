@@ -111,29 +111,58 @@ func (e *Engine) Snapshot() Snapshot {
 }
 
 // Restore sets the learned state of each path in s, as Snapshot returned
-// it, and its overrides, without a Transition: the state was reported
-// when it changed. It refuses a Snapshot of another Version
+// it, and its overrides. It refuses a Snapshot of another Version
 // (ErrSnapshotVersion) and restores nothing then. It clamps a pause to
 // MaxSignalPause from now, starts a negative limit anew and a rate that
 // is not a finite number at its ceiling, and drops an override
-// Engine.Override would refuse now (one that ended, ends more than
-// MaxOverride from now, has no reason) or whose Key an earlier one has;
+// Engine.Override would refuse now (one that ends more than MaxOverride
+// from now, has no reason or actor) or whose Key an earlier one has;
 // each such change is a RestoreNote. A Provider no longer known is kept,
 // since the path may come back, and limits are clamped to the current
-// ceilings when used. Restore belongs before Run.
+// ceilings when used. With s.At set and not after now, Restore emits
+// the Transitions between At and now, as if the Engine had run: a pause
+// that ended, an override that expired, a step of the rate; without At
+// it emits none. Restore belongs before Run.
 func (e *Engine) Restore(s Snapshot) ([]RestoreNote, error) {
 	if s.Version != SnapshotVersion {
 		return nil, fmt.Errorf("%w %d, want %d", ErrSnapshotVersion, s.Version, SnapshotVersion)
 	}
 	now := e.now()
+	replay := !s.At.IsZero() && !s.At.After(now)
 	var notes []RestoreNote
 	note := func(kind NoteKind, src netip.Addr, provider, override, reason string) {
 		notes = append(notes, RestoreNote{Kind: kind, Source: src, Provider: provider, Override: override, Reason: reason})
 	}
+	keys := map[string]bool{}
+	var then []Override
+	kept := slices.DeleteFunc(slices.Clone(s.Overrides), func(o Override) bool {
+		err := o.check(now)
+		if err == nil && keys[o.Key] {
+			err = fmt.Errorf("carrier: the key %q of an earlier override", o.Key)
+		}
+		ended := replay && !o.Until.After(now) && o.check(s.At) == nil
+		if err == nil || ended {
+			then = append(then, o)
+		}
+		if err != nil {
+			if !ended {
+				note(NoteOverrideDropped, o.Source, o.Provider, o.ID, err.Error())
+			}
+			return true
+		}
+		keys[o.Key] = o.Key != ""
+		return false
+	})
+	type step struct {
+		key poolKey
+		ts  []Transition
+	}
+	var steps []step
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.overrides = kept
 	for _, st := range s.Paths {
-		p := e.pool(poolKey{source: st.Source, provider: st.Provider})
+		key := poolKey{source: st.Source, provider: st.Provider}
+		p := e.pool(key)
 		if st.Limit < 0 || st.Clean < 0 {
 			note(NoteLimitReset, st.Source, st.Provider, "", fmt.Sprintf("limit %d, clean %d", st.Limit, st.Clean))
 		}
@@ -151,19 +180,24 @@ func (e *Engine) Restore(s Snapshot) ([]RestoreNote, error) {
 			note(NoteRateReset, st.Source, st.Provider, "", fmt.Sprintf("rate %v", st.Rate))
 		}
 		p.seenSet = false
+		if !replay {
+			continue
+		}
+		var held []Override
+		for _, o := range then {
+			if o.holds(key) {
+				held = append(held, o)
+			}
+		}
+		p.seen = p.limits(s.At, e.ceiling(key), e.rateCeiling(key), held)
+		p.seenSet, p.held = true, held
+		if _, ts := e.refresh(p, key, now); len(ts) > 0 {
+			steps = append(steps, step{key: key, ts: ts})
+		}
 	}
-	keys := map[string]bool{}
-	e.overrides = slices.DeleteFunc(slices.Clone(s.Overrides), func(o Override) bool {
-		err := o.check(now)
-		if err == nil && keys[o.Key] {
-			err = fmt.Errorf("carrier: the key %q of an earlier override", o.Key)
-		}
-		if err != nil {
-			note(NoteOverrideDropped, o.Source, o.Provider, o.ID, err.Error())
-			return true
-		}
-		keys[o.Key] = o.Key != ""
-		return false
-	})
+	e.mu.Unlock()
+	for _, st := range steps {
+		e.emit(st.key, st.ts)
+	}
 	return notes, nil
 }

@@ -244,13 +244,19 @@ and only the queue can hold that domain's items on every path and node.
 (connection limit, pause and last signal, rate and its ramp) as
 `PathState` values, and the overrides in force. `Restore` hands it to a
 new Engine before `Run`, so a restart keeps a pause and its backoff. It
-refuses another version (`ErrSnapshotVersion`) whole, emits no
-`Transition`, and returns a `RestoreNote` for each change it makes: a
-pause clamped to `MaxSignalPause` (2 hours, the longest rule pause) from
-now, a negative limit or a rate that is not a finite number started
-anew, an override `Engine.Override` would refuse now (one that ended,
-ends more than `MaxOverride` away, has no reason) or whose `Key` an
-earlier one has. Limits are clamped to the current ceilings when used.
+refuses another version (`ErrSnapshotVersion`) whole and returns a
+`RestoreNote` for each change it makes: a pause clamped to
+`MaxSignalPause` (2 hours, the longest rule pause) from now, a negative
+limit or a rate that is not a finite number started anew, an override
+`Engine.Override` would refuse (one that ends more than `MaxOverride`
+away, has no reason or actor) or whose `Key` an earlier one has. Limits
+are clamped to the current ceilings when used. With `At` set, `Restore`
+emits the `Transition`s of what changed while the node was down, as if
+it had run: a pause that ended, an override that expired (with its actor
+and ID), a rate step; a consumer that keeps path state from events does
+not show a path paused after its pause ended. When several changes land
+at once, the first expired override's transition carries the change of
+limits. A snapshot without `At`, or taken after now, emits none.
 `OnTransition` is a moment worth storing a snapshot.
 
 ## Providers
