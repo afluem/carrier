@@ -4,9 +4,11 @@ weight: 1
 description: The Queue contract - claims, leases, fencing, recording, fairness and shutdown, and the tests that check it.
 ---
 
-carrier keeps no queue. Your `Queue` hands out due items (`Claim`) and
-stores each [outcome](../../concepts/outcomes/) (`Record`), in your
-database.
+carrier keeps no durable queue. Your `Queue` hands out due items
+(`Claim`) and stores each [outcome](../../concepts/outcomes/)
+(`Record`), in your database. `memqueue` is the in-memory reference: it
+passes `queuetest.Run` and shows each rule below in about a hundred
+lines.
 
 ## Leases
 

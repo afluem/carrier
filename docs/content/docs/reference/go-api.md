@@ -1,7 +1,7 @@
 ---
 title: Go API
 weight: 1
-description: The public API of carrier, carriertest and queuetest.
+description: The public API of carrier, memqueue, carriertest and queuetest.
 ---
 
 The full documentation is on
@@ -34,6 +34,13 @@ Sentinel values for `errors.Is`. A delivery failure wraps one in an
 `ErrUnconfirmed`, `ErrPolicyHosts`, `ErrDestination`, `ErrPaused`,
 `ErrRateLimited`, `ErrAttemptTimeout`. `Engine.Override` returns
 `ErrUnknownPath`; `Restore` returns `ErrSnapshotVersion`.
+
+## memqueue
+
+- `memqueue.Queue`: a `carrier.Queue` in memory, for development, tests
+  and examples. `Add` stores an item, `Len` counts them; `Lease`,
+  `Backoff`, `PerDomain` and `Now` tune it; `OnRecord` receives each
+  outcome. Not durable.
 
 ## carriertest and queuetest
 

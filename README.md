@@ -26,7 +26,7 @@ Go 1.26 or later. Depends only on the standard library and
 
 ```go
 e := &carrier.Engine{
-	Queue:    q, // your Claim and Record, checked with queuetest.Run
+	Queue:    q, // memqueue to start; your own Claim and Record, checked with queuetest.Run
 	Resolver: net.DefaultResolver,
 	Dialer:   carrier.Dialer{HELO: "mail.example.org"},
 	Route: func(ctx context.Context, it carrier.Item) (carrier.Source, error) {

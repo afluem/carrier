@@ -87,9 +87,18 @@ Instructions for coding agents working on this repository.
   GCRA arrival time are left out on purpose.
 - `queuetest/`: `Run`, the conformance suite of the `Queue` contract,
   and `Harness` (`Expire` optional: its cases, the late delivery and the
-  stale claim's deferral by `Item.Claim`, skip without it); `queuetest_test.go` runs it on an in-memory reference
-  queue. A change to the contract in `Queue`'s doc changes the suite in
-  the same commit.
+  stale claim's deferral by `Item.Claim`, skip without it);
+  `memqueue`'s `TestContract` runs it with `Expire`. A change to the
+  contract in `Queue`'s doc changes the suite and `memqueue` in the
+  same commit.
+- `memqueue/`: `Queue`, the in-memory `carrier.Queue` for development,
+  tests and examples, and the reference implementation of the contract:
+  oldest due first, at most `PerDomain` (`DefaultPerDomain`, twice
+  `DefaultConnections`) of one `Item.Domain` in flight, a `Lease`
+  (`DefaultLease`, 10 minutes), `Backoff` for a deferral without
+  `NotBefore` (one minute doubled up to an hour), `Item.Claim` fencing,
+  and `OnRecord`, called outside the lock and in parallel. Not durable;
+  it is public API like the root package.
 - `carriertest/`: the public test harness, also what the package's own
   tests run on: `MX`, a scripted SMTP server on 127.0.0.1 and in memory
   through `MX.Dial` (for `Dialer.DialContext`), whose `Reply` hook

@@ -1,7 +1,7 @@
 ---
 title: Quickstart
 weight: 2
-description: Install carrier, run an Engine on your queue, and send one message by hand.
+description: Install carrier, run an Engine on the in-memory queue, move to your own queue, and send one message by hand.
 ---
 
 ```bash
@@ -12,10 +12,15 @@ Go 1.26 or later.
 
 ## Run an Engine
 
-Implement `Queue`: `Claim` returns due items, `Record` stores each
-outcome. Then run an `Engine` on it:
+`memqueue.Queue` is a `Queue` in memory, so an Engine runs with no
+database:
 
 ```go
+q := &memqueue.Queue{OnRecord: func(it carrier.Item, out carrier.Outcome) {
+	log.Println(it.ID, out.Status, out.Reason) // runs in parallel
+}}
+q.Add(carrier.Item{Domain: "example.com", Message: carrier.Message{From: from, To: to, Raw: raw}})
+
 e := &carrier.Engine{
 	Queue:    q,
 	Resolver: net.DefaultResolver,
@@ -27,7 +32,14 @@ e := &carrier.Engine{
 err := e.Run(ctx) // until ctx ends; give shutdown more than DataTimeout
 ```
 
-Check your queue with `queuetest.Run` before production
+It claims the oldest due items first, at most `PerDomain` (10) of one
+domain in flight, and waits a minute after a deferral, doubled up to an
+hour. It loses every item when the process ends.
+
+## Use your own queue
+
+For production, implement `Queue` on your database: `Claim` returns due
+items, `Record` stores each outcome. Check it with `queuetest.Run`
 ([Implementing a queue](../guides/implementing-a-queue/)).
 
 ## Handle every status
