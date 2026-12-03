@@ -157,6 +157,10 @@ var (
 	// receiver that ends the data on it would read as the end of the
 	// message (SMTP smuggling).
 	ErrBareCR = errors.New("carrier: the message holds a bare carriage return")
+	// ErrReplyTooLarge: a server's reply ran past MaxReply bytes; the
+	// session breaks, and after the end of data the message is
+	// unconfirmed.
+	ErrReplyTooLarge = errors.New("carrier: the server's reply is larger than MaxReply")
 	// ErrClosed: the session is closed or broken and takes no more
 	// transactions.
 	ErrClosed = errors.New("carrier: the session is closed")

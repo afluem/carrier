@@ -13,7 +13,9 @@ Instructions for coding agents working on this repository.
 - `carrier.go`: package doc, `Message`, `Reply`, `Error` and its sentinel
   errors, `Refuse` (a failure the sender decides, classified as a reply).
 - `session.go`: `Dialer`, `TLSMode`, `Session` (`Dial`, `Send`, `Reset`,
-  `Close`), `Result`, `Refusal`, `Verify`.
+  `Close`), `Result`, `Refusal`, `Verify`, and `replyLimit`, under the
+  text layer only (`setText`, again after STARTTLS), which `cmd` and
+  `read` reset to `MaxReply` before each reply.
 - `mx.go`: `Resolver`, `MailHosts`.
 - `engine.go`: `Engine` (`Run`, a rolling claim that counts the items in
   flight with a semaphore; `Once`; `Deliver`; `Close`; `handle` delivers

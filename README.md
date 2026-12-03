@@ -54,6 +54,10 @@ What a session does:
 - EHLO, falling back to HELO when the server refuses EHLO. A HELO name
   with a space, a control character or a non-ASCII byte is refused before
   the connection (`ErrAddress`), so it cannot inject a command.
+- Replies: each reply, its continuation lines included, is read up to
+  `MaxReply` (64 KiB); past it the session breaks with
+  `ErrReplyTooLarge`, so a hostile server cannot grow the process's
+  memory, and after the end of data the message is unconfirmed.
 - The message on the wire: a bare LF becomes CRLF and a dot at the start
   of a line is doubled; a carriage return not followed by a line feed is
   refused before MAIL as a permanent `ErrBareCR` (RFC 5321 section

@@ -24,6 +24,10 @@ const (
 	DefaultDialTimeout    = 10 * time.Second
 	DefaultCommandTimeout = 30 * time.Second
 	DefaultDataTimeout    = 2 * time.Minute
+	// MaxReply is the most bytes a session reads for one reply, its
+	// continuation lines included; RFC 5321 section 4.5.3.1.5 sets a
+	// reply line at 512 bytes, so a real server stays far below it.
+	MaxReply = 64 << 10
 )
 
 // TLSMode is when a session starts TLS.
@@ -91,6 +95,30 @@ type Session struct {
 	verified bool
 	sent     int
 	broken   bool
+	limit    *replyLimit
+}
+
+// replyLimit counts the bytes read for one reply under the text layer
+// and fails the read past MaxReply.
+type replyLimit struct {
+	net.Conn
+	left int
+}
+
+func (r *replyLimit) Read(p []byte) (int, error) {
+	if r.left <= 0 {
+		return 0, ErrReplyTooLarge
+	}
+	n, err := r.Conn.Read(p)
+	r.left -= n
+	return n, err
+}
+
+// setText reads and writes the SMTP lines of conn, each reply within
+// MaxReply.
+func (s *Session) setText(conn net.Conn) {
+	s.limit = &replyLimit{Conn: conn}
+	s.text = textproto.NewConn(s.limit)
 }
 
 // Dial connects to addr, which serves host, and sets the session up: the
@@ -116,7 +144,8 @@ func (d *Dialer) Dial(ctx context.Context, host string, addr netip.Addr) (*Sessi
 	if err != nil {
 		return nil, &Error{Stage: bounce.StageConnect, Reply: Reply{Remote: remote}, Temporary: true, Session: true, Err: err}
 	}
-	s := &Session{host: host, remote: remote, conn: conn, text: textproto.NewConn(conn), timeouts: cfg, trace: cfg.Trace}
+	s := &Session{host: host, remote: remote, conn: conn, timeouts: cfg, trace: cfg.Trace}
+	s.setText(conn)
 	if err := s.setup(ctx, cfg); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -195,7 +224,7 @@ func (s *Session) setup(ctx context.Context, cfg Dialer) error {
 	s.verified = Verify(state, s.host, cfg.RootCAs) == nil
 	s.line("S", fmt.Sprintf("TLS %s %s, certificate %s", strings.TrimPrefix(tls.VersionName(state.Version), "TLS "), tls.CipherSuiteName(state.CipherSuite), map[bool]string{true: "verified", false: "not verified"}[s.verified]), time.Since(start))
 	s.conn = tlsConn
-	s.text = textproto.NewConn(tlsConn)
+	s.setText(tlsConn)
 	if err := s.hello(ctx, cfg.HELO); err != nil {
 		return s.setupError(bounce.StageHELO, err)
 	}
@@ -447,6 +476,7 @@ func (s *Session) cmd(ctx context.Context, timeout time.Duration, expect int, fo
 		return 0, "", err
 	}
 	s.line("C", line, 0)
+	s.limit.left = MaxReply
 	code, msg, err := s.text.ReadResponse(expect)
 	s.reply(code, msg, err, time.Since(start))
 	return code, msg, err
@@ -456,6 +486,7 @@ func (s *Session) read(ctx context.Context, timeout time.Duration, expect int) (
 	stop := s.deadline(ctx, timeout)
 	defer stop()
 	start := time.Now()
+	s.limit.left = MaxReply
 	code, msg, err := s.text.ReadResponse(expect)
 	s.reply(code, msg, err, time.Since(start))
 	return code, msg, err

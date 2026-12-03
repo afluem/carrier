@@ -1,14 +1,17 @@
 package carrier_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,4 +528,85 @@ func TestDialContextReplacesTheTCPDial(t *testing.T) {
 	if _, err := mx.Dial(ctx, "tcp", "192.0.2.25:25"); err == nil {
 		t.Error("MX.Dial with an ended context succeeded")
 	}
+}
+
+func TestAReplyPastMaxReplyBreaksTheSession(t *testing.T) {
+	t.Run("greeting", func(t *testing.T) {
+		client, server := net.Pipe()
+		t.Cleanup(func() { _ = server.Close() })
+		go func() {
+			w := bufio.NewWriter(server)
+			line := "220-" + strings.Repeat("x", 1000) + "\r\n"
+			for range 64 * 1024 {
+				if _, err := w.WriteString(line); err != nil {
+					return
+				}
+			}
+			_, _ = w.WriteString("220 ok\r\n")
+			_ = w.Flush()
+		}()
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		d := &carrier.Dialer{HELO: "mail.example.com", DialContext: func(context.Context, string, string) (net.Conn, error) { return client, nil }}
+		_, err := d.Dial(t.Context(), "mx.example.org", netip.MustParseAddr("192.0.2.1"))
+		runtime.ReadMemStats(&after)
+		if e := asError(t, err); !errors.Is(err, carrier.ErrReplyTooLarge) || !e.Temporary || !e.Session {
+			t.Errorf("Dial: %v, want a temporary session error wrapping ErrReplyTooLarge", err)
+		}
+		if mib := (after.TotalAlloc - before.TotalAlloc) >> 20; mib > 8 {
+			t.Errorf("a 64 MiB greeting allocated %d MiB", mib)
+		}
+	})
+	t.Run("a long EHLO list fits", func(t *testing.T) {
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+			m.Reply = func(line string) string {
+				if strings.HasPrefix(line, "EHLO") {
+					return strings.Repeat("250-X-"+strings.Repeat("A", 400)+"\r\n", 100) + "250 SIZE 1000000"
+				}
+				return ""
+			}
+		})
+		s := dial(t, dialer(mx), mx)
+		if _, ok := s.Extension("SIZE"); !ok {
+			t.Error("the last extension of a 40 KB EHLO reply was lost")
+		}
+		if _, err := s.Send(t.Context(), message()); err != nil {
+			t.Errorf("Send after a long EHLO: %v", err)
+		}
+	})
+	t.Run("after STARTTLS", func(t *testing.T) {
+		cfg, roots := certificate(t, "mx.example.com")
+		var ehlo atomic.Int32
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+			m.TLS = cfg
+			m.Reply = func(line string) string {
+				if strings.HasPrefix(line, "EHLO") && ehlo.Add(1) == 2 {
+					return "250 " + strings.Repeat("x", 2*carrier.MaxReply)
+				}
+				return ""
+			}
+		})
+		d := dialer(mx)
+		d.RootCAs = roots
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
+		if !errors.Is(err, carrier.ErrReplyTooLarge) {
+			t.Errorf("Dial: %v, want ErrReplyTooLarge on the EHLO over TLS", err)
+		}
+	})
+	t.Run("after the end of data", func(t *testing.T) {
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+			m.Reply = func(line string) string {
+				if line == "." {
+					return "250 " + strings.Repeat("x", 2*carrier.MaxReply)
+				}
+				return ""
+			}
+		})
+		s := dial(t, dialer(mx), mx)
+		_, err := s.Send(t.Context(), message())
+		if !errors.Is(err, carrier.ErrUnconfirmed) || !errors.Is(err, carrier.ErrReplyTooLarge) || s.Usable() {
+			t.Errorf("Send: %v, usable %v; want unconfirmed on a reply past MaxReply and the session broken", err, s.Usable())
+		}
+	})
 }
