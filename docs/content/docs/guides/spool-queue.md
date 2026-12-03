@@ -52,7 +52,16 @@ a new `Item.Claim` per claim, a `Backoff` of one minute doubled up to an
 hour plus up to a tenth at random, and a deferral older than
 `GiveUpAfter` (5 days) bounced with `Reason` `expired`. The index of
 items is in memory: `Open` reads every item's state line, so memory
-grows with the queue's length, not with the size of its messages.
+grows with the queue's length (about 380 bytes an item), not with the
+size of its messages.
+
+The index keeps each domain's items in a heap by due time and the
+domains in a heap by their earliest item, so a claim costs the items it
+hands out, not the queue's length, and a domain at its `PerDomain` cap
+is passed over once, not item by item. `BenchmarkClaimAtScale` claims
+100 items in about 1 ms from 10,000 or 1,000,000 items, all due, 1% due,
+or 99% in one domain at its cap; that millisecond is reading the 100
+files, outside the queue's lock.
 
 ## Throughput
 

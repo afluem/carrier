@@ -51,4 +51,6 @@ lines, every leading dot doubled and the same text once unstuffed;
 invariants. Their seeds run with the tests;
 `go test -run '^$' -fuzz '^FuzzWireBody$' -fuzztime 30s .` runs one
 longer. Benchmarks (`go test -run '^$' -bench .`) cover one path under
-parallel deliveries, `Paths` with many overrides, and the rate bucket.
+parallel deliveries, `Paths` with many overrides, and the rate bucket;
+`just bench` also runs the `spoolqueue` ones, a claim from a spool of
+one million items among them.

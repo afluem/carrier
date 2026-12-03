@@ -109,7 +109,8 @@ func TestContract(t *testing.T) {
 				if !ok {
 					return errors.New("no item " + id)
 				}
-				e.until = time.Time{}
+				e.until = q.now().Add(-time.Second)
+				q.unlease(e)
 				return nil
 			},
 		}
@@ -515,7 +516,9 @@ func TestClaimSkipsAnItemWhileItsRecordWrites(t *testing.T) {
 	q := open(t, t.TempDir())
 	it := add(t, q, item("example.com"))
 	q.mu.Lock()
-	q.items[it.ID].writing = true
+	e := q.items[it.ID]
+	e.writing = true
+	q.place(e)
 	q.mu.Unlock()
 	if got := claim(t, q, 1); len(got) != 0 {
 		t.Errorf("claimed %+v while its outcome was being written", got)

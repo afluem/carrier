@@ -18,7 +18,7 @@ package spoolqueue
 import (
 	"bufio"
 	"bytes"
-	"cmp"
+	"container/heap"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -98,18 +98,28 @@ type Queue struct {
 	dir    string
 	unlock func() error
 
-	mu     sync.Mutex
-	items  map[string]*entry
-	closed bool
+	mu      sync.Mutex
+	items   map[string]*entry
+	domains map[string]*domain
+	heads   headHeap
+	leases  leaseHeap
+	closed  bool
 }
 
 type entry struct {
 	io      sync.Mutex
+	id      string
 	meta    meta
 	until   time.Time
 	claims  int
 	writing bool
 	gone    bool
+	// counted, at and leaseAt are the entry's place in the index: counted
+	// in its domain's inflight, its position in the domain's ready heap
+	// and in the lease heap, -1 when out of them.
+	counted bool
+	at      int
+	leaseAt int
 }
 
 type meta struct {
@@ -140,7 +150,7 @@ func Open(dir string) (*Queue, error) {
 	if err != nil {
 		return nil, err
 	}
-	q := &Queue{dir: dir, unlock: unlock, items: map[string]*entry{}}
+	q := &Queue{dir: dir, unlock: unlock, items: map[string]*entry{}, domains: map[string]*domain{}}
 	if err := q.load(); err != nil {
 		_ = unlock()
 		return nil, err
@@ -172,7 +182,9 @@ func (q *Queue) load() error {
 			}
 			continue
 		}
-		q.items[id] = &entry{meta: m}
+		e := newEntry(id, m)
+		q.items[id] = e
+		q.place(e)
 	}
 	return syncDir(q.dir)
 }
@@ -236,7 +248,9 @@ func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) 
 		return carrier.Item{}, err
 	}
 	q.mu.Lock()
-	q.items[id] = &entry{meta: m}
+	e := newEntry(id, m)
+	q.items[id] = e
+	q.place(e)
 	q.mu.Unlock()
 	item.ID, item.Claim = id, ""
 	return item, nil
@@ -252,39 +266,29 @@ func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) 
 func (q *Queue) Claim(_ context.Context, max int) ([]carrier.Item, error) {
 	q.mu.Lock()
 	now := q.now()
-	busy := map[string]int{}
-	type due struct {
-		id string
-		e  *entry
-	}
-	var ready []due
-	for id, e := range q.items {
-		switch {
-		case e.until.After(now) || e.writing:
-			busy[e.meta.Domain]++
-		case !e.meta.Due.After(now):
-			ready = append(ready, due{id, e})
-		}
-	}
-	slices.SortFunc(ready, func(a, b due) int {
-		return cmp.Or(a.e.meta.Due.Compare(b.e.meta.Due), a.e.meta.Created.Compare(b.e.meta.Created), strings.Compare(a.id, b.id))
-	})
+	q.expire(now)
 	limit := q.perDomain()
 	var out []carrier.Item
-	for _, d := range ready {
-		if len(out) == max {
+	var full []*domain
+	for len(out) < max && len(q.heads) > 0 {
+		d := q.heads[0]
+		e := d.ready[0]
+		if e.meta.Due.After(now) {
 			break
 		}
-		if limit > 0 && busy[d.e.meta.Domain] >= limit {
+		if limit > 0 && d.inflight >= limit {
+			full = append(full, heap.Pop(&q.heads).(*domain))
 			continue
 		}
-		busy[d.e.meta.Domain]++
-		d.e.claims++
-		d.e.until = now.Add(q.lease())
+		e.claims++
+		q.hold(e, now.Add(q.lease()))
 		out = append(out, carrier.Item{
-			ID: d.id, Domain: d.e.meta.Domain, Claim: strconv.Itoa(d.e.claims), Force: d.e.meta.Force,
-			Message: carrier.Message{From: d.e.meta.From, To: slices.Clone(d.e.meta.To)},
+			ID: e.id, Domain: e.meta.Domain, Claim: strconv.Itoa(e.claims), Force: e.meta.Force,
+			Message: carrier.Message{From: e.meta.From, To: slices.Clone(e.meta.To)},
 		})
+	}
+	for _, d := range full {
+		q.placeDomain(d)
 	}
 	q.mu.Unlock()
 	kept := out[:0]
@@ -314,19 +318,19 @@ func (q *Queue) unreadable(it carrier.Item, err error) error {
 	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		e.gone = true
-		delete(q.items, it.ID)
+		q.drop(e)
 		return fmt.Errorf("spoolqueue: claim %s: the file is gone, the item leaves the queue: %w", it.ID, err)
 	case errors.Is(err, errNoStateLine):
 		if rerr := os.Rename(q.path(it.ID+ext), q.path(it.ID+ext+badExt)); rerr != nil {
 			e.until = time.Time{}
+			q.unlease(e)
 			return fmt.Errorf("spoolqueue: claim %s: %w; %w", it.ID, err, rerr)
 		}
-		e.gone = true
-		delete(q.items, it.ID)
+		q.drop(e)
 		return fmt.Errorf("spoolqueue: claim %s: renamed %s%s: %w", it.ID, ext, badExt, err)
 	}
 	e.until = time.Time{}
+	q.unlease(e)
 	return fmt.Errorf("spoolqueue: claim %s: %w", it.ID, err)
 }
 
@@ -370,6 +374,7 @@ func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome
 		}
 	}
 	e.writing = true
+	q.place(e)
 	q.mu.Unlock()
 
 	var err error
@@ -384,13 +389,14 @@ func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome
 
 	q.mu.Lock()
 	e.writing = false
-	if err == nil {
-		if out.Status == carrier.StatusDeferred {
-			e.meta, e.until = m, time.Time{}
-		} else {
-			e.gone = true
-			delete(q.items, item.ID)
-		}
+	switch {
+	case err != nil:
+		q.place(e)
+	case out.Status == carrier.StatusDeferred:
+		e.meta, e.until = m, time.Time{}
+		q.unlease(e)
+	default:
+		q.drop(e)
 	}
 	q.mu.Unlock()
 	if err != nil {
