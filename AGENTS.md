@@ -31,7 +31,7 @@ Instructions for coding agents working on this repository.
   every session until `Run`): one `pool` per (`Source.Addr`, provider) with its open
   count and idle sessions, keyed again by host and address; `acquire`
   waits on the pool's `wake` channel, which `release` and `observe`
-  close, until `route.startBy` (`AttemptTimeout`, real time). Each pool holds the path's `controller` and `rateCtl`; the
+  close, until `route.startBy` (`AttemptTimeout`, on the Engine clock). Each pool holds the path's `controller` and `rateCtl`; the
   overrides live on the Engine (`Engine.overrides`), each holding the
   paths it names (`Override.holds`); `refresh` combines the pool's
   controllers and the overrides that hold it into `limits` and reports the

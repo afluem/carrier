@@ -1035,3 +1035,35 @@ func TestAnAttemptStopsAtMaxAddressesAndMaxSessions(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordRetriesWaitOnTheEngineClock(t *testing.T) {
+	clk := newClock()
+	q := &failingQueue{memQueue: memQueue{items: items(1, "example.com")}, fails: carrier.RecordTries - 1}
+	e := engine(carriertest.NewMX(t), q)
+	e.Clock = clk
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := e.Once(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	for waited := 0; waited < carrier.RecordTries-1; {
+		select {
+		case <-done:
+			t.Fatalf("Once returned after %d of %d clock waits", waited, carrier.RecordTries-1)
+		default:
+		}
+		if clk.Waiting() > 0 {
+			clk.Add(time.Second)
+			waited++
+			continue
+		}
+		time.Sleep(time.Millisecond)
+	}
+	<-done
+	if took := time.Since(start); took > 300*time.Millisecond || q.tries != carrier.RecordTries {
+		t.Errorf("took %v of real time for %d tries, want the retries paced by the Engine clock", took, q.tries)
+	}
+}

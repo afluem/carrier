@@ -495,7 +495,7 @@ func (e *Engine) record(ctx context.Context, it Item, out Outcome) {
 	var err error
 	for try := range RecordTries {
 		if try > 0 {
-			time.Sleep(recordBackoff[try-1])
+			<-e.after(recordBackoff[try-1])
 		}
 		tctx, cancel := context.WithTimeout(ctx, RecordTimeout)
 		err = e.Queue.Record(tctx, it, out)
