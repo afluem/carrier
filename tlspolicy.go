@@ -39,12 +39,13 @@ var ErrPolicyHosts = errors.New("carrier: no mail host matches the enforced TLS 
 func (p *TLSPolicy) enforced() bool { return p != nil && p.Enforce }
 
 // Matches reports whether host is one of the policy's MX patterns,
-// compared without case and a trailing dot. A "*" anywhere but in a
+// compared without ASCII case and a trailing dot; a non-ASCII byte
+// matches only itself, as in DNS (RFC 4343). A "*" anywhere but in a
 // leading "*." label, or a pattern with no name, matches nothing.
 func (p *TLSPolicy) Matches(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	host = lowerASCII(strings.TrimSuffix(host, "."))
 	for _, pattern := range p.MX {
-		pattern = strings.ToLower(pattern)
+		pattern = lowerASCII(pattern)
 		if suffix, ok := strings.CutPrefix(pattern, "*."); ok {
 			label, rest, found := strings.Cut(host, ".")
 			if suffix = strings.TrimSuffix(suffix, "."); suffix != "" && found && label != "" && rest == suffix {
@@ -114,4 +115,15 @@ func certificateResult(err error) TLSResult {
 		return TLSCertificateNotTrusted
 	}
 	return TLSValidationFailure
+}
+
+// lowerASCII maps A-Z to a-z and leaves every other byte as it is.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }

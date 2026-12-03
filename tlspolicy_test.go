@@ -24,10 +24,21 @@ func TestTLSPolicyMatches(t *testing.T) {
 		"mx2.example.com":          false,
 		"evilmx1.example.com":      false,
 		"a.mail.example.net.other": false,
+		"m\u212Ax1.example.com":    false,
+		"a.mail.e\u212Aample.net":  false,
 	} {
 		if got := p.Matches(host); got != want {
 			t.Errorf("Matches(%q) = %v, want %v", host, got, want)
 		}
+	}
+	k := &carrier.TLSPolicy{MX: []string{"key.example.org", "*.mx.example.org"}}
+	for _, host := range []string{"\u212Aey.example.org", "a.mx.e\u212Aample.org"} {
+		if k.Matches(host) {
+			t.Errorf("Matches(%q) under %q, want no match: a Kelvin sign is not a K in a host name", host, k.MX)
+		}
+	}
+	if (&carrier.TLSPolicy{MX: []string{"\u212Aey.example.org"}}).Matches("key.example.org") {
+		t.Error("an ASCII host matches a pattern that only folds to it under Unicode")
 	}
 	bad := &carrier.TLSPolicy{MX: []string{"*.", "*", "."}}
 	for _, host := range []string{"*", "*.", ".", "a.", "a.."} {

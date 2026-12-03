@@ -179,8 +179,14 @@ func FuzzPolicyMatches(f *testing.F) {
 	f.Add("*.", ".")
 	f.Fuzz(func(t *testing.T, pattern, host string) {
 		p := &carrier.TLSPolicy{MX: []string{pattern}}
-		if p.Matches(host) != p.Matches(strings.ToUpper(host)) && strings.EqualFold(strings.ToUpper(host), host) {
-			t.Fatalf("Matches(%q) depends on case under %q", host, pattern)
+		upper := []byte(host)
+		for i, c := range upper {
+			if 'a' <= c && c <= 'z' {
+				upper[i] = c - 'a' + 'A'
+			}
+		}
+		if p.Matches(host) != p.Matches(string(upper)) {
+			t.Fatalf("Matches(%q) depends on ASCII case under %q", host, pattern)
 		}
 		if strings.HasPrefix(pattern, "*.") && p.Matches(host) && !strings.Contains(strings.TrimSuffix(host, "."), ".") {
 			t.Fatalf("%q matches the wildcard %q without a label on the left", host, pattern)

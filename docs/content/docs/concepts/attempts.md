@@ -79,7 +79,9 @@ that allows it; tests on 127.0.0.1 pass `carriertest.AnyDestination`.
 
 `Engine.TLSPolicy` returns a recipient domain's TLS policy, such as its
 MTA-STS policy (RFC 8461) from the caller's cache. In enforce mode only
-the hosts its MX patterns name receive the item, over `TLSRequired`, and
+the hosts its MX patterns name receive the item, over `TLSRequired`
+(names compared without ASCII case, as DNS does, so a non-ASCII
+character never folds into a pattern's letter), and
 an idle session that did not verify is not reused; when no host matches,
 the item is deferred with `ErrPolicyHosts`. In testing mode the policy
 only changes what is reported. With `TLSOpportunistic`, a failed
