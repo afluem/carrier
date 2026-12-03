@@ -205,6 +205,9 @@ type Engine struct {
 	mu        sync.Mutex
 	pools     map[poolKey]*pool
 	overrides []Override
+	// omu orders the writes to overrides, so a Key is looked up and
+	// applied in one step.
+	omu sync.Mutex
 }
 
 type poolKey struct {

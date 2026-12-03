@@ -176,7 +176,12 @@ one of the Engine's providers or a path it has used, else
 `ErrUnknownPath`, so a misspelled name fails instead of pausing nothing.
 A rate must be a finite number of at least `MinRate`; a pause stops a
 path instead. `CancelOverride` ends one, `Overrides` lists them. These
-are the writes an operator or an agent makes.
+are the writes an operator or an agent makes. An override with a `Key`
+is idempotent: the same `Key` again returns the override in force under
+its ID, changed to the new fields, so a retried request makes one
+override. `SetOverrides` takes the full list of keyed overrides from the
+caller's store, refuses it whole when one entry is invalid, and adds,
+changes and cancels to match, so every node applies the same list.
 
 `Engine.Paths` returns each path's state, connection limit and ceiling,
 rate and rate ceiling, open and idle sessions, pause end, last signal and

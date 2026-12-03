@@ -40,9 +40,12 @@ Instructions for coding agents working on this repository.
   `ceiling`, `rateCeiling` and `messagesPerSession` read the Engine's
   functions, then the provider, then the defaults.
 - `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
-  `Engine.Override`, `CancelOverride`, `Overrides`, `change` (applies an
-  override and emits a transition on each path it holds), and `limits`,
-  what a path may do at one moment.
+  `Engine.Override`, `SetOverrides` (reconciles keyed overrides to the
+  caller's list, all or none), `CancelOverride`, `Overrides`, `set`
+  (adds an override or changes the one with its `Key`), `change` (applies
+  an override and emits a transition on each path it holds), and
+  `limits`, what a path may do at one moment. Writes to overrides hold
+  `Engine.omu`, so a `Key` is looked up and applied in one step.
 - `tlspolicy.go`: `TLSPolicy` (`Matches`, RFC 8461 patterns),
   `PolicyType`, `TLSResult` and `tlsResult`, the RFC 8460 result of one
   connection. Fetching and caching a policy belong to the caller

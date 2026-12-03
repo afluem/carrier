@@ -80,11 +80,14 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 			{ID: "no-reason", Pause: true, Until: clk.Now().Add(time.Hour)},
 			{ID: "nan", Rate: math.NaN(), Reason: "x", Until: clk.Now().Add(time.Hour)},
 			{ID: "under-the-floor", Rate: 1e-12, Reason: "x", Until: clk.Now().Add(time.Hour)},
-			{ID: "kept", Provider: "mx.example.com", Connections: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
+			{ID: "kept", Key: "k", Provider: "mx.example.com", Connections: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
+			{ID: "same-key", Key: "k", Pause: true, Reason: "x", Until: clk.Now().Add(time.Hour)},
+			{ID: "unkeyed", Rate: 1, Reason: "x", Until: clk.Now().Add(time.Hour)},
+			{ID: "unkeyed too", Rate: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
 		},
 	})
 	s := e.Snapshot()
-	if len(s.Paths) != 1 || s.Paths[0].Limit != 0 || s.Paths[0].Clean != 0 || s.Paths[0].Rate != 0 || len(s.Overrides) != 1 || s.Overrides[0].ID != "kept" {
+	if len(s.Paths) != 1 || s.Paths[0].Limit != 0 || s.Paths[0].Clean != 0 || s.Paths[0].Rate != 0 || len(s.Overrides) != 3 || s.Overrides[0].ID != "kept" || s.Overrides[2].ID != "unkeyed too" {
 		t.Fatalf("snapshot %+v, want negatives zeroed and only the valid override", s)
 	}
 	if p := path(t, e); p.Limit != 2 || p.State != carrier.StateRamping {

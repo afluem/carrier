@@ -65,7 +65,8 @@ func (e *Engine) Snapshot() Snapshot {
 // when it changed. Limits are clamped to the path's ceilings when used, a
 // rate that is not a finite number starts at the ceiling, and an
 // override Engine.Override would refuse now, such as one that has ended
-// or ends more than MaxOverride from now, is dropped; a Provider no
+// or ends more than MaxOverride from now, is dropped, as is an override
+// whose Key an earlier one has; a Provider no
 // longer known is kept, since the path may come back. Restore belongs
 // before Run.
 func (e *Engine) Restore(s Snapshot) {
@@ -81,7 +82,12 @@ func (e *Engine) Restore(s Snapshot) {
 		}
 		p.seenSet = false
 	}
+	keys := map[string]bool{}
 	e.overrides = slices.DeleteFunc(slices.Clone(s.Overrides), func(o Override) bool {
-		return o.check(now) != nil
+		if o.check(now) != nil || keys[o.Key] {
+			return true
+		}
+		keys[o.Key] = o.Key != ""
+		return false
 	})
 }

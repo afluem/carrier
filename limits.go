@@ -100,6 +100,11 @@ func take(tat *time.Time, now time.Time, rate float64) time.Duration {
 type Override struct {
 	// ID is set by Engine.Override.
 	ID string
+	// Key, when set, is the caller's name for the override, unique among
+	// those in force: Engine.Override with the Key of one in force returns
+	// it, changed to o's fields if they differ, so a retried request makes
+	// one override. SetOverrides matches by Key.
+	Key string
 	// Source and Provider name the paths the override holds: the zero
 	// Source is every source address, an empty Provider every provider,
 	// paths first used after the override included. A Provider must be
@@ -130,17 +135,92 @@ var ErrUnknownPath = errors.New("carrier: no such provider or path")
 // that is not a number or below MinRate, that does not end within
 // MaxOverride, or whose Provider is unknown (ErrUnknownPath).
 func (e *Engine) Override(o Override) (Override, error) {
-	if err := o.check(e.now()); err != nil {
+	if err := e.admissible(o); err != nil {
 		return Override{}, err
 	}
+	e.omu.Lock()
+	defer e.omu.Unlock()
+	return e.set(o), nil
+}
+
+// admissible returns why Engine.Override would refuse o, or nil.
+func (e *Engine) admissible(o Override) error {
+	if err := o.check(e.now()); err != nil {
+		return err
+	}
 	if o.Provider != "" && !e.knownPath(o.Provider) {
-		return Override{}, fmt.Errorf("%w: %q", ErrUnknownPath, o.Provider)
+		return fmt.Errorf("%w: %q", ErrUnknownPath, o.Provider)
+	}
+	return nil
+}
+
+// set adds o, or changes the override in force with its Key, under
+// e.omu, and returns it with its ID.
+func (e *Engine) set(o Override) Override {
+	if old, ok := e.keyed(o.Key); ok {
+		o.ID = old.ID
+		e.change(func(k poolKey) bool { return old.holds(k) || o.holds(k) }, o.Actor, o.ID, func() {
+			e.overrides = slices.DeleteFunc(e.overrides, func(x Override) bool { return x.ID == o.ID })
+			e.overrides = append(e.overrides, o)
+		})
+		return o
 	}
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	o.ID = hex.EncodeToString(id)
-	e.change(o, func() { e.overrides = append(e.overrides, o) })
-	return o, nil
+	e.change(o.holds, o.Actor, o.ID, func() { e.overrides = append(e.overrides, o) })
+	return o
+}
+
+// keyed returns the override in force with key, if key is set.
+func (e *Engine) keyed(key string) (Override, bool) {
+	if key == "" {
+		return Override{}, false
+	}
+	now := e.now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, o := range e.overrides {
+		if o.Key == key && o.Until.After(now) {
+			return o, true
+		}
+	}
+	return Override{}, false
+}
+
+// SetOverrides makes the overrides in force that have a Key exactly
+// those of want: it adds the new keys, changes those whose fields differ
+// and cancels the keys missing from want, each with its transitions; an
+// override without a Key is left alone. It refuses the whole list,
+// applying none, when an entry lacks a Key, repeats one, or Override
+// would refuse it. It returns want with their IDs, so the caller's store
+// can be the source of truth that every node applies.
+func (e *Engine) SetOverrides(want []Override) ([]Override, error) {
+	seen := map[string]bool{}
+	for _, o := range want {
+		switch {
+		case o.Key == "":
+			return nil, errors.New("carrier: SetOverrides needs a Key on every override")
+		case seen[o.Key]:
+			return nil, fmt.Errorf("carrier: SetOverrides got the key %q twice", o.Key)
+		}
+		seen[o.Key] = true
+		if err := e.admissible(o); err != nil {
+			return nil, fmt.Errorf("override %q: %w", o.Key, err)
+		}
+	}
+	e.omu.Lock()
+	defer e.omu.Unlock()
+	for _, o := range e.Overrides() {
+		if o.Key != "" && !seen[o.Key] {
+			e.cancel(o)
+		}
+	}
+	out := make([]Override, 0, len(want))
+	for _, o := range want {
+		out = append(out, e.set(o))
+	}
+	return out, nil
 }
 
 // knownPath reports whether provider is one of the Engine's providers or
@@ -198,6 +278,8 @@ func (o Override) check(now time.Time) error {
 
 // CancelOverride ends the override with id before it expires.
 func (e *Engine) CancelOverride(id string) error {
+	e.omu.Lock()
+	defer e.omu.Unlock()
 	e.mu.Lock()
 	i := slices.IndexFunc(e.overrides, func(o Override) bool { return o.ID == id })
 	var o Override
@@ -208,10 +290,15 @@ func (e *Engine) CancelOverride(id string) error {
 	if i < 0 {
 		return fmt.Errorf("carrier: no override %q", id)
 	}
-	e.change(o, func() {
-		e.overrides = slices.DeleteFunc(e.overrides, func(o Override) bool { return o.ID == id })
-	})
+	e.cancel(o)
 	return nil
+}
+
+// cancel removes o, under e.omu.
+func (e *Engine) cancel(o Override) {
+	e.change(o.holds, o.Actor, o.ID, func() {
+		e.overrides = slices.DeleteFunc(e.overrides, func(x Override) bool { return x.ID == o.ID })
+	})
 }
 
 // Overrides returns the overrides in force.
@@ -229,9 +316,10 @@ func (e *Engine) Overrides() []Override {
 	return out
 }
 
-// change applies fn, which adds or removes o, and emits the transition
-// it made on each path o holds, as o's actor's through its id.
-func (e *Engine) change(o Override, fn func()) {
+// change applies fn, which adds, changes or removes the override id, and
+// emits the transition it made on each path holds names, as actor's
+// through id.
+func (e *Engine) change(holds func(poolKey) bool, actor, id string, fn func()) {
 	now := e.now()
 	type step struct {
 		key       poolKey
@@ -241,7 +329,7 @@ func (e *Engine) change(o Override, fn func()) {
 	e.mu.Lock()
 	var steps []step
 	for k, p := range e.pools {
-		if o.holds(k) {
+		if holds(k) {
 			_, before, cb := e.refresh(p, k, now)
 			steps = append(steps, step{key: k, before: before, cb: cb})
 		}
@@ -262,7 +350,7 @@ func (e *Engine) change(o Override, fn func()) {
 	})
 	for _, s := range steps {
 		e.emitIf(s.key, s.before, s.cb)
-		s.t.Actor, s.t.Override = o.Actor, o.ID
+		s.t.Actor, s.t.Override = actor, id
 		e.emitIf(s.key, s.t, s.c)
 	}
 }

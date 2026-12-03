@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -426,5 +428,136 @@ func TestAnOverrideHoldsEveryPathItNames(t *testing.T) {
 				t.Errorf("after restore, %s to example.org paused %v, want %v", b, got, tc.paused[b]["example.org"])
 			}
 		})
+	}
+}
+
+func TestARetriedOverrideIsOne(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	var ids []string
+	for round := range 30 {
+		req := carrier.Override{Key: fmt.Sprintf("ticket-%d", round), Provider: "mx.example.com", Pause: true, Reason: "abuse report", Actor: "agent:triage", Until: clk.Now().Add(time.Hour)}
+		var wg sync.WaitGroup
+		ids = make([]string, 20)
+		for i := range ids {
+			wg.Go(func() {
+				o, err := e.Override(req)
+				if err != nil {
+					t.Error(err)
+				}
+				ids[i] = o.ID
+			})
+		}
+		wg.Wait()
+		got := e.Overrides()
+		if len(got) != 1 || slices.ContainsFunc(ids, func(id string) bool { return id != got[0].ID }) {
+			t.Fatalf("round %d: overrides %+v, ids %v; want one override for one key", round, got, ids)
+		}
+		if err := e.CancelOverride(ids[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tr := rec.all(); len(tr) != 60 {
+		t.Errorf("%d transitions, want a pause and its cancel per round", len(tr))
+	}
+	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+		t.Errorf("outcome after cancelling the one override: %+v", out)
+	}
+}
+
+func TestAnOverrideWithAKeyInForceChangesIt(t *testing.T) {
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	mx := newFakeMX(t)
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	for _, src := range []netip.Addr{a, b} {
+		e.Route = func(context.Context, carrier.Item) (carrier.Source, error) { return carrier.Source{Addr: src}, nil }
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+	}
+	first, err := e.Override(carrier.Override{Key: "k", Source: a, Connections: 1, Reason: "x", Actor: "agent", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.Override(carrier.Override{Key: "k", Source: b, Connections: 2, Reason: "x", Actor: "operator", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID || len(e.Overrides()) != 1 || e.Overrides()[0].Source != b {
+		t.Fatalf("overrides %+v, want the one override moved to %s under its ID", e.Overrides(), b)
+	}
+	ps := e.Paths()
+	if ps[0].Limit != carrier.InitialConnections || ps[1].Limit != 2 {
+		t.Errorf("limits %d and %d, want the first path released and the second held at 2", ps[0].Limit, ps[1].Limit)
+	}
+	tr := rec.all()
+	if len(tr) != 3 || tr[1].Source != a || tr[1].NewLimit != carrier.InitialConnections || tr[2].Source != b || tr[2].NewLimit != 2 || tr[2].Actor != "operator" || tr[2].Override != first.ID {
+		t.Errorf("transitions %+v, want the hold of a, then its release and the hold of b by the operator", tr)
+	}
+}
+
+func TestSetOverridesReconciles(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	until := clk.Now().Add(time.Hour)
+	unkeyed, err := e.Override(carrier.Override{Provider: "google", Pause: true, Reason: "x", Until: until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := e.SetOverrides([]carrier.Override{
+		{Key: "cap", Provider: "mx.example.com", Connections: 3, Reason: "x", Until: until},
+		{Key: "gone", Provider: "yahoo", Pause: true, Reason: "x", Until: until},
+	})
+	if err != nil || len(set) != 2 || set[0].ID == "" {
+		t.Fatalf("SetOverrides = %+v, %v", set, err)
+	}
+	before := e.Overrides()
+	for _, bad := range [][]carrier.Override{
+		{{Provider: "mx.example.com", Pause: true, Reason: "x", Until: until}},
+		{{Key: "a", Pause: true, Reason: "x", Until: until}, {Key: "a", Pause: true, Reason: "x", Until: until}},
+		{{Key: "a", Pause: true, Reason: "x", Until: until}, {Key: "b", Rate: math.NaN(), Reason: "x", Until: until}},
+		{{Key: "a", Provider: "mx.exmaple.com", Pause: true, Reason: "x", Until: until}},
+	} {
+		if _, err := e.SetOverrides(bad); err == nil {
+			t.Errorf("SetOverrides(%+v) succeeded", bad)
+		}
+	}
+	if got := e.Overrides(); !slices.EqualFunc(got, before, func(a, b carrier.Override) bool { return a.ID == b.ID }) {
+		t.Fatalf("overrides %+v after refused lists, want %+v", got, before)
+	}
+
+	n := len(rec.all())
+	again, err := e.SetOverrides([]carrier.Override{
+		{Key: "cap", Provider: "mx.example.com", Connections: 2, Reason: "x", Until: until},
+		{Key: "new", Provider: "outlook", Rate: 1, Reason: "x", Until: until},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.Overrides()
+	keys := map[string]string{}
+	for _, o := range got {
+		keys[o.Key] = o.ID
+	}
+	if len(got) != 3 || keys["cap"] != set[0].ID || keys["new"] != again[1].ID || keys[""] != unkeyed.ID {
+		t.Fatalf("overrides %+v, want cap changed under its ID, gone cancelled, new added, the unkeyed one left", got)
+	}
+	if p := path(t, e); p.Limit != 2 {
+		t.Errorf("limit %d, want the changed cap", p.Limit)
+	}
+	if tr := rec.all()[n:]; len(tr) != 1 || tr[0].NewLimit != 2 || tr[0].Override != set[0].ID {
+		t.Errorf("transitions %+v, want one for the path in use", tr)
+	}
+	if _, err := e.SetOverrides(nil); err != nil || len(e.Overrides()) != 1 {
+		t.Errorf("SetOverrides(nil): %v, overrides %+v; want only the unkeyed one", err, e.Overrides())
 	}
 }
