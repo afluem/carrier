@@ -1,5 +1,7 @@
 github.com/afluem/bounce v0.1.0 h1:QdiMyTCa83lU1TovwAzStuylJCoy8zNOswovGk+OEYE=
 github.com/afluem/bounce v0.1.0/go.mod h1:mZxaqP4HpY+9KA96nYPUhzcGzjadnAaTLJuzzM3POcA=
+github.com/afluem/carrier v0.4.0 h1:puKtVfvBMTYmXFTQnTUYeenDXmiKrD726JgfQuqqp2g=
+github.com/afluem/carrier v0.4.0/go.mod h1:RozfvClUyo0Om7zqoupJJorQYts/Va8ev/C68bS0EFo=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

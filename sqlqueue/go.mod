@@ -3,7 +3,7 @@ module github.com/afluem/carrier/sqlqueue
 go 1.26.0
 
 require (
-	github.com/afluem/carrier v0.3.0
+	github.com/afluem/carrier v0.4.0
 	github.com/jackc/pgx/v5 v5.13.0
 )
 
@@ -15,5 +15,3 @@ require (
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
-
-replace github.com/afluem/carrier => ../
