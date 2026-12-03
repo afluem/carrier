@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.2.0](https://github.com/afluem/carrier/compare/v0.1.0...v0.2.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* audit override changes with cause and actor
+* version snapshots and report restore changes
+* scope overrides and refuse unknown paths
+
+### Added
+
+* add an Admit hook for shared limits ([976051f](https://github.com/afluem/carrier/commit/976051f09b2131ec3b5b29d509deea35067a4ec0))
+* add carriertest and a dial hook ([6078893](https://github.com/afluem/carrier/commit/6078893cc4f79e7b5bb67d9d4696089592d87905))
+* add override keys and SetOverrides ([f2d6fb7](https://github.com/afluem/carrier/commit/f2d6fb7851c2db63a3d17e97108a5ca98b683db7))
+* audit override changes with cause and actor ([90a4cfe](https://github.com/afluem/carrier/commit/90a4cfeda073fea87f069882579fe341ac1f7791))
+* bound the wait for a session per attempt ([433f741](https://github.com/afluem/carrier/commit/433f7411572c1e5dc86f3db221b62b9ceb501e72))
+* forget paths unused for a day ([d17729b](https://github.com/afluem/carrier/commit/d17729be964e0f2c4fd18b6f92a6491f1f9d1a03))
+* inject the clock and randomness ([3887965](https://github.com/afluem/carrier/commit/3887965422f2eee61cc6d581153240ec2ac3cd22))
+* keep a rolling batch in flight in Run ([3128614](https://github.com/afluem/carrier/commit/3128614f3924df7f83e8c2aeda00c92b39696d57))
+* move a source between nodes ([507aa48](https://github.com/afluem/carrier/commit/507aa480277484bc5789fc0ac030d54a382a2952))
+* report what changed while a node was down ([9e7f97c](https://github.com/afluem/carrier/commit/9e7f97c2fa1693a5d50546a2fb6203f664683d27))
+* retry Record and report its failure ([1f2cce7](https://github.com/afluem/carrier/commit/1f2cce79424853fefc6fd4724cdf4544897359ac))
+* say what binds a path and when it recovers ([eb8eea1](https://github.com/afluem/carrier/commit/eb8eea1d524c83dd51e76019c8ef90a1139545b7))
+* say why each outcome came to its status ([b68d63e](https://github.com/afluem/carrier/commit/b68d63ea3a7c961b66bc02429d6b7f6d72d9ac9a))
+* scope overrides and refuse unknown paths ([d284899](https://github.com/afluem/carrier/commit/d2848997ad87f68bbf0ad069374ab364a9f6631f))
+* version snapshots and report restore changes ([c87ec0d](https://github.com/afluem/carrier/commit/c87ec0de7beb7a26d196ddd6681aefe97f7606f7))
+
+
+### Fixed
+
+* close sessions in use after Close ([dcd5548](https://github.com/afluem/carrier/commit/dcd55480af17a2aa80a3d170a4ec98f903dab023))
+* defer mixed rcpt refusals and end on 421 ([55d83d0](https://github.com/afluem/carrier/commit/55d83d0752ac603f2cd9af9ba4d685a022a44931))
+* do not resend after a lost end of data reply ([bc10892](https://github.com/afluem/carrier/commit/bc10892aec6c2f1c51d26d11d87c4b85920d6390))
+* keep overrides binding on forced items ([ed5e544](https://github.com/afluem/carrier/commit/ed5e544ad2856eb7759039fe6be51b28b3627f21))
+* refuse a helo name that could inject commands ([56c17a7](https://github.com/afluem/carrier/commit/56c17a72328217241a4db069dccb5a33577fcef8))
+* refuse non-finite and sub-floor override rates ([ba6c93c](https://github.com/afluem/carrier/commit/ba6c93cdea6f9fae75a6d4de1ff23fde583d2473))
+
 ## 0.1.0 (2026-12-02)
 
 
