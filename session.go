@@ -293,7 +293,10 @@ func refusedAll(refused []Refusal) *Error {
 
 var queuedAs = regexp.MustCompile(`(?i)\bqueued as ([A-Za-z0-9._-]+)`)
 
-// Send runs one transaction. It returns an *Error when the server took
+// Send runs one transaction. Once the server answered DATA, the message
+// and its reply run under DataTimeout alone, whatever ctx does: cutting
+// them could leave a message the server accepted without its reply.
+// It returns an *Error when the server took
 // the message for no recipient: a refused MAIL, every recipient refused
 // (the first temporary refusal, else the last), a refused DATA or a
 // refused message. After a
@@ -349,6 +352,7 @@ func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
 	if _, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 354, "DATA"); err != nil {
 		return res, s.fail(bounce.StageDATA, err)
 	}
+	ctx = context.WithoutCancel(ctx)
 	stop := s.deadline(ctx, s.timeouts.DataTimeout)
 	start := time.Now()
 	w := s.text.DotWriter()

@@ -910,3 +910,36 @@ func TestAdmitErrorWithoutATime(t *testing.T) {
 		t.Errorf("outcome %+v, want a temporary deferral left to the queue's backoff", out)
 	}
 }
+
+func TestShutdownLetsAStartedTransactionFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     string
+		status carrier.Status
+		reason carrier.Reason
+	}{
+		{"after the end of data", ".", carrier.StatusDelivered, carrier.ReasonDelivered},
+		{"before DATA", "RCPT", carrier.StatusDeferred, carrier.ReasonCanceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+				m.Reply = func(line string) string {
+					if strings.HasPrefix(line, tc.at) {
+						cancel()
+						time.Sleep(200 * time.Millisecond)
+					}
+					return ""
+				}
+			})
+			q := &memQueue{items: items(1, "example.com")}
+			if err := engine(mx, q).Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			out := q.outcomes["0"]
+			if out.Status != tc.status || out.Reason != tc.reason || out.Uncertain {
+				t.Errorf("outcome %s %s uncertain %v, want %s %s", out.Status, out.Reason, out.Uncertain, tc.status, tc.reason)
+			}
+		})
+	}
+}

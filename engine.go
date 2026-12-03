@@ -371,7 +371,9 @@ func (c *conn) setLog(l *SessionLog) {
 }
 
 // Run delivers until ctx ends, then waits for the items in flight and
-// calls Close. It keeps up to Batch items in flight and claims more once
+// calls Close. Ending ctx stops the waits (for a rate, a session, a
+// claim) at once; a transaction whose DATA the server answered runs to
+// its reply, so Run returns within the Dialer's DataTimeout. It keeps up to Batch items in flight and claims more once
 // half of them are done, so a slow item holds only its own place; when
 // the queue has fewer than it asked for, it claims again after Interval.
 // It keeps sessions for reuse again, after an earlier Close.

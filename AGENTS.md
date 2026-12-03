@@ -130,7 +130,9 @@ Instructions for coding agents working on this repository.
   date change with it.
 - `AttemptTimeout` bounds only the wait for a session (`acquire`); never
   cut a started transaction with a deadline, which would make a sent
-  message `Uncertain`.
+  message `Uncertain`. For the same reason `Send` drops ctx's
+  cancellation once the server answers `DATA` (`context.WithoutCancel`);
+  only `DataTimeout` bounds the message and its reply.
 - `Item.Force` skips only the pause and rate the Engine set after a
   signal (`limits.forced`, `admit`, `acquire`), never an Override's
   pause, rate or connection limit.

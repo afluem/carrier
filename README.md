@@ -115,7 +115,12 @@ another claim may take an item still in flight and deliver it again.
 as soon as half of them are done, so a slow item or a slow `Record`
 holds only its own place; a claim that comes back short waits
 `Interval` (1s). When ctx ends, `Run` stops claiming, waits for the items
-in flight to be recorded, then closes the sessions. `Once` is one claim
+in flight to be recorded, then closes the sessions. Ending ctx stops an
+item still waiting (for its rate, a session, `Admit`) as `canceled`, but
+a transaction whose `DATA` the server answered runs to its reply under
+`DataTimeout` (2 minutes): cutting it would leave a message the server
+may have accepted recorded as uncertain. A process manager's grace
+period on shutdown must therefore exceed `DataTimeout`. `Once` is one claim
 of `Batch` items, returned when all are recorded.
 
 `Run` and `Once` call `Record` up to `RecordTries` (3) times for an outcome, each
