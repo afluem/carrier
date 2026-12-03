@@ -70,4 +70,10 @@ titles since the last release. The first release is 0.1.0
 Merging the release pull request tags the version. The tag is the
 release: carrier is a library and ships no binaries.
 
+`sqlqueue/` is a second Go module and a second release-please package:
+a commit that touches only it releases `sqlqueue/vX.Y.Z` (its
+`sqlqueue/CHANGELOG.md`), never carrier. It requires a released carrier
+version, so a change that needs new carrier API is two pull requests:
+carrier first, then `sqlqueue/go.mod` raised to that release.
+
 Until v1.0, a minor version may change the API.

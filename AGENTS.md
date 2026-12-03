@@ -114,10 +114,13 @@ Instructions for coding agents working on this repository.
   file format in `docs/content/docs/guides/spool-queue.md` is a stored
   contract (`FormatVersion`), as are its measured rates
   (`BenchmarkAddClaimDeliver`), updated when the write path changes.
-- `sqlqueue/`: its own Go module (`github.com/afluem/carrier/sqlqueue`,
-  `replace ../` until the carrier release it needs is out), so pgx, its
-  test driver, stays out of carrier's `go.mod`; not yet a
-  release-please package. `Queue` on PostgreSQL 13+ through
+- `sqlqueue/`: its own Go module (`github.com/afluem/carrier/sqlqueue`),
+  so pgx, its test driver, stays out of carrier's `go.mod`. It requires
+  a released carrier, never a `replace`: a change that needs new carrier
+  API lands in carrier first, and `sqlqueue/go.mod` moves to that
+  release in a later commit. Its own release-please package, tagged
+  `sqlqueue/vX.Y.Z` with `sqlqueue/CHANGELOG.md`; the root package
+  excludes `sqlqueue/`. `Queue` on PostgreSQL 13+ through
   `database/sql`: `Claim` is one statement (`busy` rows in `sending`
   with a live lease per domain, `due` read with `FOR UPDATE SKIP LOCKED`
   up to `ScanFactor` times max, ranked per domain against `PerDomain`)
@@ -154,9 +157,10 @@ Instructions for coding agents working on this repository.
   -fuzztime 30s .`; a failing input it writes to `testdata/fuzz/` is
   kept as a regression case.
 - `release-please-config.json`, `.release-please-manifest.json` and
-  `CHANGELOG.md` (written by the first release): the release state.
+  `CHANGELOG.md` (written by the first release): the release state, for
+  two packages, the root (`vX.Y.Z`) and `sqlqueue` (`sqlqueue/vX.Y.Z`).
   `.github/workflows/release.yml` runs release-please on every push to
-  `main`; merging its pull request tags the version.
+  `main`; merging its pull request tags the versions.
 - `docs/`: the documentation site, published to GitHub Pages by
   `.github/workflows/docs.yml`. It is a Hugo module with its own `go.mod`
   that imports `github.com/afluem/hugo-template`. The site holds only
