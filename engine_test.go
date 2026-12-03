@@ -369,9 +369,10 @@ func TestEngineFullPoolClosesIdle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	out := e.Deliver(ctx, items(1, "example.net")[0])
-	if out.Status != carrier.StatusDelivered || mx.Count("QUIT") != 1 {
-		t.Errorf("outcome %+v, QUIT %d; want the idle session closed for the new host", out, mx.Count("QUIT"))
+	if out.Status != carrier.StatusDelivered {
+		t.Errorf("outcome %+v, want delivered", out)
 	}
+	waitFor(t, func() bool { return mx.Count("QUIT") == 1 })
 }
 
 func TestEngineAfterClose(t *testing.T) {
@@ -1124,4 +1125,47 @@ func TestPathsDoesNotWaitForQuit(t *testing.T) {
 	if len(p) != 1 || p[0].Open != 0 {
 		t.Errorf("paths %+v, want the idle session closed", p)
 	}
+}
+
+func TestASpentSessionDoesNotHoldTheOutcomeForQuit(t *testing.T) {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
+			if strings.HasPrefix(line, "QUIT") {
+				return "hang"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Dialer.CommandTimeout = 2 * time.Second
+	e.MessagesPerSession = 1
+	start := time.Now()
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if took := time.Since(start); out.Status != carrier.StatusDelivered || took > 500*time.Millisecond {
+		t.Errorf("Deliver = %s after %s, want delivered without waiting for QUIT to a server that never answers it", out.Status, took)
+	}
+	start = time.Now()
+	e.Close()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("Close took %s, want it to wait for that QUIT within one CommandTimeout", took)
+	}
+	if n := mx.Count("QUIT"); n != 1 {
+		t.Errorf("%d QUIT when Close returned, want 1", n)
+	}
+}
+
+func TestOnceClosesIdleSessions(t *testing.T) {
+	clk := newClock()
+	mx := carriertest.NewMX(t)
+	q := &memQueue{items: items(1, "example.com")}
+	e := engine(mx, q)
+	e.Now = clk.Now
+	if n, err := e.Once(t.Context()); n != 1 || err != nil {
+		t.Fatalf("Once = %d, %v", n, err)
+	}
+	clk.Add(2 * time.Minute)
+	if _, err := e.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return mx.Count("QUIT") == 1 })
 }

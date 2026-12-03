@@ -53,8 +53,8 @@ The ceilings of each provider are in [Providers](../../reference/providers/).
 A path unused for `Engine.PathTTL` (default 24 hours), with no session,
 signal pause or override, is forgotten: `Paths` and `Snapshot` leave it
 out, a `path-pruned` transition goes back to the starting limits, and
-its next use starts at `InitialConnections`. `Run` sweeps at most once a
-minute, `Paths` and `Snapshot` on each call, so memory and the snapshot
+its next use starts at `InitialConnections`. `Run` and `Once` sweep at most once
+a minute, `Paths` and `Snapshot` on each call, so memory and the snapshot
 stay bounded by the paths in use, not by every MX set ever seen.
 
 ## Time and replay

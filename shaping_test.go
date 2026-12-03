@@ -312,9 +312,10 @@ func TestPauseClosesOpenSession(t *testing.T) {
 	})
 	e := engine(mx, &memQueue{})
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 || mx.Count("QUIT") != 1 {
-		t.Errorf("path %+v, QUIT %d; want the session closed when the path pauses", p, mx.Count("QUIT"))
+	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 {
+		t.Errorf("path %+v; want the session closed when the path pauses", p)
 	}
+	waitFor(t, func() bool { return mx.Count("QUIT") == 1 })
 }
 
 func TestOutcomeSignal(t *testing.T) {

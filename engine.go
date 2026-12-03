@@ -354,6 +354,11 @@ type Engine struct {
 	// omu orders the writes to overrides, so a Key is looked up and
 	// applied in one step.
 	omu sync.Mutex
+	// qmu guards quitting, the sessions closing in the background, and
+	// quitDone, closed when the last of them is.
+	qmu      sync.Mutex
+	quitting int
+	quitDone chan struct{}
 }
 
 type poolKey struct {
@@ -471,7 +476,10 @@ func (e *Engine) Run(ctx context.Context) error {
 
 // Once claims up to Batch items, delivers them at once and records each
 // outcome. It returns how many items it claimed, once all are recorded.
+// Like Run, it first closes the idle sessions past IdleTimeout and
+// forgets the paths unused for PathTTL, at most once a minute.
 func (e *Engine) Once(ctx context.Context) (int, error) {
+	e.sweep(false)
 	items, err := e.Queue.Claim(ctx, e.batch())
 	if err != nil {
 		return 0, err
@@ -516,9 +524,10 @@ func (e *Engine) record(ctx context.Context, it Item, out Outcome) {
 }
 
 // Close ends every idle session with QUIT, at once, and returns when they
-// are closed, within one CommandTimeout; each session in use ends when
-// its delivery ends, and Close does not wait for those. After Close, a Deliver
-// still opens sessions but keeps none for reuse, until Run.
+// and the sessions already closing are closed, within one CommandTimeout;
+// each session in use ends when its delivery ends, and Close does not
+// wait for those. After Close, a Deliver still opens sessions but keeps
+// none for reuse, until Run.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	e.closed = true
@@ -529,18 +538,42 @@ func (e *Engine) Close() {
 		p.idle = nil
 	}
 	e.mu.Unlock()
-	quit(idle)()
+	e.quit(idle...)
+	e.qmu.Lock()
+	if e.quitting == 0 {
+		e.qmu.Unlock()
+		return
+	}
+	if e.quitDone == nil {
+		e.quitDone = make(chan struct{})
+	}
+	done := e.quitDone
+	e.qmu.Unlock()
+	<-done
 }
 
-// quit ends each session with QUIT at once, each within its
-// CommandTimeout, and returns a wait for them all, so many sessions to a
-// server that never answers take one timeout, not one each.
-func quit(cs []*conn) (wait func()) {
-	var wg sync.WaitGroup
-	for _, c := range cs {
-		wg.Go(func() { _ = c.s.Close() })
+// quit ends each session with QUIT in the background, each within its
+// CommandTimeout, so a server that never answers QUIT holds neither the
+// item's outcome nor the other sessions; Close waits for them.
+func (e *Engine) quit(cs ...*conn) {
+	if len(cs) == 0 {
+		return
 	}
-	return wg.Wait
+	e.qmu.Lock()
+	e.quitting += len(cs)
+	e.qmu.Unlock()
+	for _, c := range cs {
+		go func() {
+			_ = c.s.Close()
+			e.qmu.Lock()
+			defer e.qmu.Unlock()
+			e.quitting--
+			if e.quitting == 0 && e.quitDone != nil {
+				close(e.quitDone)
+				e.quitDone = nil
+			}
+		}()
+	}
 }
 
 // Deliver makes one attempt at item: its Source from Route, the mail
@@ -824,9 +857,7 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		wake := p.wake
 		e.mu.Unlock()
 		e.emit(key, ts)
-		for _, c := range stale {
-			_ = c.s.Close()
-		}
+		e.quit(stale...)
 		if got != nil || slot {
 			return got, nil
 		}
@@ -904,7 +935,7 @@ func (e *Engine) release(key poolKey, c *conn, keep bool) {
 	e.mu.Unlock()
 	e.emit(key, ts)
 	if closing {
-		_ = c.s.Close()
+		e.quit(c)
 	}
 }
 
@@ -1164,7 +1195,7 @@ func (e *Engine) pool(key poolKey) *pool {
 	return p
 }
 
-// sweepEvery is the least time between two sweeps from Run.
+// sweepEvery is the least time between two sweeps from Run or Once.
 const sweepEvery = time.Minute
 
 // sweep closes the idle sessions past IdleTimeout and forgets the paths
@@ -1215,7 +1246,7 @@ func (e *Engine) sweep(always bool) {
 		}
 	}
 	e.mu.Unlock()
-	quit(stale)
+	e.quit(stale...)
 	for _, g := range out {
 		e.emit(g.key, g.ts)
 	}
