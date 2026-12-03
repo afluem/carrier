@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.1](https://github.com/afluem/carrier/compare/v0.4.0...v0.4.1) (2026-12-03)
+
+
+### Fixed
+
+* count buffered bytes against MaxReply ([a4a6fcf](https://github.com/afluem/carrier/commit/a4a6fcfad6ce8d875cd1e4b6c51a269e3e614c9e))
+* match TLS policy hosts by ASCII case only ([a82fc15](https://github.com/afluem/carrier/commit/a82fc1560cb229dac93bb0a87c6a06eac3ef9836))
+* send QUIT without holding the outcome ([658cbfd](https://github.com/afluem/carrier/commit/658cbfdcf3a799e86fba8227cee12f5f7f18cb46))
+* **spoolqueue:** skip unreadable items in Claim ([e63dc0b](https://github.com/afluem/carrier/commit/e63dc0bb3d0050101cf17b6f3616bff20e24456f))
+* **sqlqueue:** store a repeated deferral once ([f4d9e92](https://github.com/afluem/carrier/commit/f4d9e9239092d1895c6a4ef124b2e85b80927068))
+
+
+### Performance
+
+* **spoolqueue:** claim from an index, not a scan ([d6d4165](https://github.com/afluem/carrier/commit/d6d41657a444638bd920c4fa1b84d2547bb06538))
+
 ## [0.4.0](https://github.com/afluem/carrier/compare/v0.3.0...v0.4.0) (2026-12-03)
 
 
