@@ -390,6 +390,54 @@ type limits struct {
 	holdRate float64
 	// holdID and rateID are the overrides behind hold and holdRate.
 	holdID, rateID string
+	// learned and learnedRate are the controllers' limits before the
+	// overrides; connID and rateBindID the overrides that lower conns and
+	// rate below them, if one does.
+	learned            int
+	learnedRate        float64
+	connID, rateBindID string
+}
+
+// Bound is what sets a path's connection limit or rate now. The values
+// are a contract, as Reason's.
+type Bound string
+
+// Bounds of a PathStatus.
+const (
+	// BoundNone: nothing limits the rate.
+	BoundNone Bound = ""
+	// BoundCeiling: the configured ceiling (Engine.Connections or
+	// Engine.Rate, the provider, the default).
+	BoundCeiling Bound = "ceiling"
+	// BoundController: the adaptive controller, below the ceiling after a
+	// signal.
+	BoundController Bound = "controller"
+	// BoundOverride: an override, named by PathStatus.LimitOverride or
+	// RateOverride.
+	BoundOverride Bound = "override"
+)
+
+// bounds returns what sets l's connection limit and rate.
+func (l limits) bounds() (conns, rate Bound) {
+	switch {
+	case l.connID != "":
+		conns = BoundOverride
+	case l.learned < l.ceiling:
+		conns = BoundController
+	default:
+		conns = BoundCeiling
+	}
+	switch {
+	case l.rateBindID != "":
+		rate = BoundOverride
+	case l.ceilRat <= 0:
+		rate = BoundNone
+	case l.learnedRate < l.ceilRat:
+		rate = BoundController
+	default:
+		rate = BoundCeiling
+	}
+	return conns, rate
 }
 
 // binding returns the override behind the pause until, or behind rate
@@ -431,15 +479,16 @@ func (l limits) diff(to limits, now time.Time) Transition {
 func (p *pool) limits(now time.Time, ceiling int, rateCeiling float64, overrides []Override) limits {
 	l := limits{conns: p.ctl.current(ceiling), ceiling: ceiling, ceilRat: rateCeiling}
 	_, l.rate = p.rate.current(now, rateCeiling)
+	l.learned, l.learnedRate = l.conns, l.rate
 	if now.Before(p.ctl.until) {
 		l.until = p.ctl.until
 	}
 	for _, o := range overrides {
-		if o.Connections > 0 {
-			l.conns = min(l.conns, o.Connections)
+		if o.Connections > 0 && o.Connections < l.conns {
+			l.conns, l.connID = o.Connections, o.ID
 		}
 		if o.Rate > 0 && (l.rate == 0 || o.Rate < l.rate) {
-			l.rate = o.Rate
+			l.rate, l.rateBindID = o.Rate, o.ID
 		}
 		if o.Rate > 0 && (l.holdRate == 0 || o.Rate < l.holdRate) {
 			l.holdRate, l.rateID = o.Rate, o.ID

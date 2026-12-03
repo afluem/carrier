@@ -237,8 +237,27 @@ type PathStatus struct {
 	// Rate is the messages a second now, RateCeiling the configured
 	// maximum; 0 is no limit.
 	Rate, RateCeiling float64
-	// Until is when a pause ends.
-	Until time.Time
+	// Until is when a pause ends: the later of SignalUntil, the end of
+	// the pause a signal set, and OverrideUntil, the end of the latest
+	// override pause, PauseOverride. Cancelling that override leaves the
+	// path paused until SignalUntil, if it is later than now.
+	Until, SignalUntil, OverrideUntil time.Time
+	PauseOverride                     string
+	// LimitBy is what sets Limit, and LimitOverride the override when one
+	// does. Learned is the controller's limit before the overrides; it
+	// rises by one after CleanToRaise more clean deliveries (Clean so
+	// far), 0 at the ceiling.
+	LimitBy                      Bound
+	LimitOverride                string
+	Learned, Clean, CleanToRaise int
+	// RateBy is what sets Rate, and RateOverride the override when one
+	// does. LearnedRate is the controller's rate before the overrides; it
+	// steps up by RateStep at NextRateStep while below RateCeiling, zero
+	// at the ceiling.
+	RateBy       Bound
+	RateOverride string
+	LearnedRate  float64
+	NextRateStep time.Time
 	// Last is the signal of the last decrease or pause.
 	Last Signal
 	// Overrides are the overrides in force on the path, those that name

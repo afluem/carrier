@@ -364,3 +364,95 @@ func TestOutcomeSignal(t *testing.T) {
 		t.Errorf("outcome %+v, want no signal while the path is paused", out)
 	}
 }
+
+func TestPathStatusSeparatesPauses(t *testing.T) {
+	throttled := false
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") && !throttled {
+				throttled = true
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	short, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Actor: "operator", Reason: "x", Until: clk.Now().Add(5 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := path(t, e)
+	signal := clk.Now().Add(10 * time.Minute)
+	if !p.Until.Equal(signal) || !p.SignalUntil.Equal(signal) || !p.OverrideUntil.Equal(short.Until) || p.PauseOverride != short.ID {
+		t.Fatalf("path %+v, want both pauses, the signal's the later", p)
+	}
+	if err := e.CancelOverride(short.ID, "operator", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); p.State != carrier.StatePaused || !p.Until.Equal(signal) || !p.OverrideUntil.IsZero() || p.PauseOverride != "" {
+		t.Fatalf("path %+v after the cancel, want still paused by the signal", p)
+	}
+	long, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); !p.Until.Equal(long.Until) || !p.SignalUntil.Equal(signal) || p.PauseOverride != long.ID {
+		t.Errorf("path %+v, want the override's pause the later", p)
+	}
+	clk.Add(10 * time.Minute)
+	if p := path(t, e); !p.SignalUntil.IsZero() || !p.Until.Equal(long.Until) {
+		t.Errorf("path %+v after the signal's pause, want only the override's", p)
+	}
+}
+
+func TestPathStatusSaysWhatBinds(t *testing.T) {
+	clk := newClock()
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Now = clk.Now
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.LimitBy != carrier.BoundCeiling || p.CleanToRaise != 0 || p.RateBy != carrier.BoundNone || !p.NextRateStep.IsZero() {
+		t.Fatalf("path %+v, want the default ceiling and no rate", p)
+	}
+	e.Connections = func(netip.Addr, string) int { return 10 }
+	e.Rate = func(netip.Addr, string) float64 { return 10 }
+	if p := path(t, e); p.LimitBy != carrier.BoundController || p.Learned != carrier.InitialConnections || p.Clean != 1 || p.CleanToRaise != carrier.InitialConnections-1 || p.RateBy != carrier.BoundCeiling || !p.NextRateStep.IsZero() {
+		t.Fatalf("path %+v, want the controller below a ceiling of 10, %d clean deliveries to go", p, carrier.InitialConnections-1)
+	}
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: carrier.InitialConnections, Rate: 20, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); p.LimitBy != carrier.BoundController || p.LimitOverride != "" || p.RateBy != carrier.BoundCeiling || p.RateOverride != "" {
+		t.Fatalf("path %+v, want an override at or above the limits not to bind", p)
+	}
+	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 2, Rate: 1, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := path(t, e); p.LimitBy != carrier.BoundOverride || p.LimitOverride != o.ID || p.Limit != 2 || p.Learned != carrier.InitialConnections ||
+		p.RateBy != carrier.BoundOverride || p.RateOverride != o.ID || !near(p.LearnedRate, 10) {
+		t.Fatalf("path %+v, want the override's caps over the learned limits", p)
+	}
+}
+
+func TestPathStatusSaysWhenTheRateSteps(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Rate = func(netip.Addr, string) float64 { return 10 }
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	p := path(t, e)
+	if want := clk.Now().Add(10*time.Minute + carrier.RampInterval); p.RateBy != carrier.BoundController || !near(p.LearnedRate, 5) || !p.NextRateStep.Equal(want) {
+		t.Errorf("path %+v, want the cut rate to step at %s, the end of the pause plus %s", p, want, carrier.RampInterval)
+	}
+}

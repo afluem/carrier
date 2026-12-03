@@ -209,7 +209,13 @@ so every node applies the same list.
 
 `Engine.Paths` returns each path's state, connection limit and ceiling,
 rate and rate ceiling, open and idle sessions, pause end, last signal and
-overrides. `OnTransition` receives each change with the limits before and
+overrides, and enough to predict what comes next: the end of the
+signal's pause (`SignalUntil`) apart from the override's
+(`OverrideUntil`, `PauseOverride`), so cancelling an override shows
+whether the path resumes; what sets the limit and the rate (`LimitBy`,
+`RateBy`: `ceiling`, `controller` or `override`, with the override's ID);
+the controller's own limit and rate (`Learned`, `LearnedRate`); and when
+they recover (`CleanToRaise` deliveries, `NextRateStep`). `OnTransition` receives each change with the limits before and
 after, its `Cause`, the signal, and the actor, override and reason
 behind it, for events and reports. Every override set, changed,
 cancelled or expired is a `Transition` on each path it holds, even when

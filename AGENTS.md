@@ -45,7 +45,8 @@ Instructions for coding agents working on this repository.
   `CancelOverride` (with the canceller's actor and reason), `Overrides`, `set`
   (adds an override or changes the one with its `Key`), `change` (applies
   an override and emits a transition on each path it holds), and
-  `limits`, what a path may do at one moment. Writes to overrides hold
+  `limits`, what a path may do at one moment, with what binds each limit
+  (`bounds`, `Bound`) for `PathStatus`. Writes to overrides hold
   `Engine.omu`, so a `Key` is looked up and applied in one step.
 - `tlspolicy.go`: `TLSPolicy` (`Matches`, RFC 8461 patterns),
   `PolicyType`, `TLSResult` and `tlsResult`, the RFC 8460 result of one

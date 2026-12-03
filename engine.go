@@ -828,7 +828,20 @@ func (e *Engine) Paths() []PathStatus {
 			Source: k.source, Provider: k.provider, State: l.state,
 			Limit: l.conns, Ceiling: l.ceiling, Rate: l.rate, RateCeiling: l.ceilRat,
 			Open: p.open, Idle: len(p.idle), Until: l.until, Last: p.ctl.last,
-			Overrides: e.overridesOf(k, now),
+			Overrides:     e.overridesOf(k, now),
+			OverrideUntil: l.hold, PauseOverride: l.holdID,
+			LimitOverride: l.connID, Learned: l.learned, Clean: p.ctl.clean,
+			RateOverride: l.rateBindID, LearnedRate: l.learnedRate,
+		}
+		st.LimitBy, st.RateBy = l.bounds()
+		if now.Before(p.ctl.until) {
+			st.SignalUntil = p.ctl.until
+		}
+		if l.learned < l.ceiling {
+			st.CleanToRaise = max(1, l.learned-p.ctl.clean)
+		}
+		if l.learnedRate < l.ceilRat {
+			st.NextRateStep = p.rate.step.Add(RampInterval)
 		}
 		e.mu.Unlock()
 		e.emit(k, ts)
