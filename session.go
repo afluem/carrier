@@ -241,7 +241,8 @@ type Result struct {
 	// Reply is the server's reply after the message.
 	Reply Reply
 	// Refused lists the recipients refused at RCPT, each with its error;
-	// the message went to the others.
+	// the message went to the others. Send returns it with an error as
+	// well, when every recipient was refused or the session broke.
 	Refused []Refusal
 }
 
@@ -249,6 +250,18 @@ type Result struct {
 type Refusal struct {
 	To  string
 	Err *Error
+}
+
+// refusedAll is the error of a message every recipient refused: the first
+// temporary refusal, so the message is deferred while any recipient may
+// still take it, else the last.
+func refusedAll(refused []Refusal) *Error {
+	for _, r := range refused {
+		if r.Err.Temporary {
+			return r.Err
+		}
+	}
+	return refused[len(refused)-1].Err
 }
 
 var queuedAs = regexp.MustCompile(`(?i)\bqueued as ([A-Za-z0-9._-]+)`)
@@ -303,7 +316,7 @@ func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
 		res.Refused = append(res.Refused, Refusal{To: rcpt, Err: e})
 	}
 	if len(res.Refused) == len(m.To) {
-		return res, res.Refused[len(res.Refused)-1].Err
+		return res, refusedAll(res.Refused)
 	}
 	if _, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 354, "DATA"); err != nil {
 		return res, s.fail(bounce.StageDATA, err)
@@ -366,11 +379,15 @@ func (s *Session) Close() error {
 }
 
 // fail maps a failed command at stage: a reply becomes a classified
-// *Error; anything else (a timeout, a closed connection) breaks the
-// session and is temporary.
+// *Error, and a 421 breaks the session, since the server closes it (RFC
+// 5321 section 3.8); anything else (a timeout, a closed connection)
+// breaks the session and is temporary.
 func (s *Session) fail(stage bounce.Stage, err error) *Error {
 	var te *textproto.Error
 	if errors.As(err, &te) {
+		if te.Code == 421 {
+			s.broken = true
+		}
 		return replyError(stage, te.Code, te.Msg, s.remote, err)
 	}
 	s.broken = true

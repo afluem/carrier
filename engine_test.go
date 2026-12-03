@@ -497,3 +497,67 @@ func TestALostReplyAfterTheDataIsNotResent(t *testing.T) {
 		})
 	}
 }
+
+func TestEveryRecipientRefusedDefersWhileOneMayTakeIt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replies []string
+		status  carrier.Status
+		err     int
+		refused int
+	}{
+		{"a temporary and a permanent refusal", []string{"451 4.3.0 try again later", "550 5.1.1 no such user"}, carrier.StatusDeferred, 451, 2},
+		{"a permanent and a temporary refusal", []string{"550 5.1.1 no such user", "452 4.2.2 mailbox full"}, carrier.StatusDeferred, 452, 2},
+		{"two permanent refusals", []string{"550 5.1.1 no such user", "553 5.1.3 bad address"}, carrier.StatusBounced, 553, 2},
+		{"one taken, one refused for now", []string{"", "451 4.3.0 try again later"}, carrier.StatusDelivered, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mx := newFakeMX(t, func(m *fakeMX) {
+				m.reply = func(line string) string {
+					switch {
+					case strings.HasPrefix(line, "RCPT TO:<a@"):
+						return tc.replies[0]
+					case strings.HasPrefix(line, "RCPT TO:<b@"):
+						return tc.replies[1]
+					}
+					return ""
+				}
+			})
+			e := engine(mx, &memQueue{})
+			it := items(1, "example.com")[0]
+			it.Message.To = []string{"a@example.com", "b@example.com"}
+			out := e.Deliver(t.Context(), it)
+			code := 0
+			if out.Err != nil {
+				code = out.Err.Reply.Code
+			}
+			if out.Status != tc.status || code != tc.err || len(out.Result.Refused) != tc.refused {
+				t.Fatalf("outcome %s, error %d, %d refused; want %s, %d, %d", out.Status, code, len(out.Result.Refused), tc.status, tc.err, tc.refused)
+			}
+		})
+	}
+}
+
+func TestAThrottleMidListKeepsTheRefusals(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			switch {
+			case strings.HasPrefix(line, "RCPT TO:<a@"):
+				return "550 5.1.1 no such user"
+			case strings.HasPrefix(line, "RCPT TO:<b@"):
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	it := items(1, "example.com")[0]
+	it.Message.To = []string{"a@example.com", "b@example.com", "c@example.com"}
+	out := e.Deliver(t.Context(), it)
+	if out.Status != carrier.StatusDeferred || out.Err.Reply.Code != 421 || len(out.Result.Refused) != 1 || out.Result.Refused[0].To != "a@example.com" {
+		t.Fatalf("outcome %s %v refused %+v, want deferred on the 421 with a@ refused", out.Status, out.Err, out.Result.Refused)
+	}
+	if p := path(t, e); p.State != carrier.StatePaused {
+		t.Errorf("path %+v, want paused by the throttle", p)
+	}
+}

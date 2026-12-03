@@ -69,9 +69,12 @@ type Status string
 // Statuses of an Outcome.
 const (
 	// StatusDelivered: a server took the message for at least one
-	// recipient; Result.Refused lists the others.
+	// recipient; Result.Refused lists the others, and those refused for
+	// now are the caller's to queue again.
 	StatusDelivered Status = "delivered"
-	// StatusBounced: the message cannot be delivered; Err says why.
+	// StatusBounced: the message cannot be delivered; Err says why. When
+	// every recipient was refused, every refusal was permanent; one
+	// temporary refusal makes the item deferred.
 	StatusBounced Status = "bounced"
 	// StatusDeferred: the message may go out on a later attempt; Err is the
 	// last failure.
@@ -81,7 +84,8 @@ const (
 // Outcome is the result of one attempt to deliver an Item.
 type Outcome struct {
 	Status Status
-	// Result is the server's answer when the message was delivered.
+	// Result is the server's answer when the message was delivered, and
+	// the recipients the last transaction refused whatever the status.
 	Result Result
 	// Err is the failure that decided a bounce or a deferral.
 	Err *Error
@@ -411,7 +415,7 @@ func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, a
 		e.observe(key, false, se)
 		l.Err = se
 		out.Sessions = append(out.Sessions, *l)
-		out.Err = se
+		out.Err, out.Result = se, res
 		out.Status = statusOf(se)
 		keep := se.Reply.Code != 0 && se.Stage != bounce.StageDATA && se.Stage != bounce.StageMessage && c.s.Reset(ctx) == nil
 		e.release(key, c, keep)

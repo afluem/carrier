@@ -40,8 +40,9 @@ res, err := s.Send(ctx, carrier.Message{From: from, To: to, Raw: raw})
 ```
 
 `Send` can run again on the same session for the next message. After a
-refused transaction, `Reset` readies the session; a failure without a
-reply (a timeout, a closed connection) leaves it unusable (`Usable`).
+refused transaction, `Reset` readies the session; a 421 reply, which
+closes the channel (RFC 5321 section 3.8), and a failure without a reply
+(a timeout, a closed connection) leave it unusable (`Usable`).
 
 What a session does:
 
@@ -55,7 +56,9 @@ What a session does:
   `8BITMIME` (`BODY=8BITMIME` for an 8-bit message) and `SMTPUTF8` (a
   non-ASCII address needs it).
 - Per-recipient results: a refused RCPT goes into `Result.Refused` and the
-  message goes to the other recipients.
+  message goes to the other recipients. When every recipient is refused,
+  `Send` returns the first temporary refusal, else the last, with every
+  refusal still in `Result.Refused`: a 451 and a 550 defer the message.
 - A trace of every line (`Dialer.Trace`), with the body shown as its
   size.
 
