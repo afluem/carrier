@@ -272,6 +272,9 @@ type pool struct {
 	rate    rateCtl
 	seen    limits
 	seenSet bool
+	// held are the overrides that held the path at the last refresh, to
+	// tell an expiry.
+	held []Override
 }
 
 // route is where the attempts of one item leave from and under which
@@ -561,14 +564,14 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		e.mu.Lock()
 		p := e.pool(key)
 		now := e.now()
-		l, t, changed := e.refresh(p, key, now)
+		l, ts := e.refresh(p, key, now)
 		until := l.until
 		if force {
 			until, _ = l.forced()
 		}
 		if !until.IsZero() {
 			e.mu.Unlock()
-			e.emitIf(key, t, changed)
+			e.emit(key, ts)
 			return nil, pausedError(until, l.binding(until, 0))
 		}
 		kept := p.idle[:0]
@@ -602,7 +605,7 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		}
 		wake := p.wake
 		e.mu.Unlock()
-		e.emitIf(key, t, changed)
+		e.emit(key, ts)
 		for _, c := range stale {
 			_ = c.s.Close()
 		}
@@ -626,7 +629,7 @@ func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time,
 		e.mu.Lock()
 		p := e.pool(key)
 		now := e.now()
-		l, t, changed := e.refresh(p, key, now)
+		l, ts := e.refresh(p, key, now)
 		until, rate := l.until, l.rate
 		if force {
 			until, rate = l.forced()
@@ -636,7 +639,7 @@ func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time,
 			wait = take(&p.rate.tat, now, rate)
 		}
 		e.mu.Unlock()
-		e.emitIf(key, t, changed)
+		e.emit(key, ts)
 		switch {
 		case !until.IsZero():
 			return until, pausedError(until, l.binding(until, 0))
@@ -662,7 +665,7 @@ func (e *Engine) release(key poolKey, c *conn, keep bool) {
 	e.mu.Lock()
 	p := e.pool(key)
 	now := e.now()
-	l, t, changed := e.refresh(p, key, now)
+	l, ts := e.refresh(p, key, now)
 	closing := c != nil && !(keep && c.s.Usable() && c.uses < e.messagesPerSession(key) && p.open <= l.conns && l.state != StatePaused)
 	if c != nil && !closing {
 		c.used = now
@@ -673,7 +676,7 @@ func (e *Engine) release(key poolKey, c *conn, keep bool) {
 	close(p.wake)
 	p.wake = make(chan struct{})
 	e.mu.Unlock()
-	e.emitIf(key, t, changed)
+	e.emit(key, ts)
 	if closing {
 		_ = c.s.Close()
 	}
@@ -721,12 +724,35 @@ func (e *Engine) known(name string) (Provider, bool) {
 
 // refresh computes the limits of p, held under e.mu, and the transition
 // from the limits it last reported, if they changed.
-func (e *Engine) refresh(p *pool, key poolKey, now time.Time) (limits, Transition, bool) {
-	l := p.limits(now, e.ceiling(key), e.rateCeiling(key), e.overridesOf(key, now))
-	t, changed := p.seen.transition(l, now)
-	changed = changed && p.seenSet
-	p.seen, p.seenSet = l, true
-	return l, t, changed
+func (e *Engine) refresh(p *pool, key poolKey, now time.Time) (limits, []Transition) {
+	held := e.overridesOf(key, now)
+	l := p.limits(now, e.ceiling(key), e.rateCeiling(key), held)
+	seen, seenSet, before := p.seen, p.seenSet, p.held
+	p.seen, p.seenSet, p.held = l, true, held
+	if !seenSet {
+		return l, nil
+	}
+	var out []Transition
+	for _, o := range before {
+		if o.Until.After(now) || slices.ContainsFunc(held, func(x Override) bool { return x.ID == o.ID }) {
+			continue
+		}
+		from := l
+		if len(out) == 0 {
+			from = seen
+		}
+		t := from.diff(l, now)
+		t.Cause, t.Actor, t.Override, t.Reason = CauseOverrideExpired, o.Actor, o.ID, o.Reason
+		out = append(out, t)
+	}
+	if t, changed := seen.transition(l, now); len(out) == 0 && changed {
+		t.Cause = CauseRamp
+		if seen.state == StatePaused && l.state != StatePaused {
+			t.Cause = CausePauseEnded
+		}
+		out = append(out, t)
+	}
+	return l, out
 }
 
 // observe feeds the result of a transaction or a failed connection to the
@@ -735,42 +761,46 @@ func (e *Engine) observe(key poolKey, delivered bool, err *Error) {
 	e.mu.Lock()
 	p := e.pool(key)
 	now := e.now()
-	_, before, changedBefore := e.refresh(p, key, now)
+	_, before := e.refresh(p, key, now)
 	sig := p.ctl.observe(now, e.ceiling(key), delivered, err)
 	if sig.Class == ClassThrottle {
 		p.rate.cut(now, p.ctl.until, e.rateCeiling(key))
 	}
-	l, t, changed := e.refresh(p, key, now)
-	if changed && (t.NewLimit < t.Limit || l.state == StatePaused) {
-		t.Signal = sig
-		if err != nil {
-			t.Enhanced = err.Reply.Enhanced
+	l, ts := e.refresh(p, key, now)
+	for i := range ts {
+		if ts[i].NewLimit < ts[i].Limit || l.state == StatePaused {
+			ts[i].Cause, ts[i].Signal = CauseSignal, sig
+			if err != nil {
+				ts[i].Enhanced = err.Reply.Enhanced
+			}
 		}
 	}
-	if changed {
+	if len(ts) > 0 {
 		close(p.wake)
 		p.wake = make(chan struct{})
 	}
 	e.mu.Unlock()
-	e.emitIf(key, before, changedBefore)
-	e.emitIf(key, t, changed)
+	e.emit(key, before)
+	e.emit(key, ts)
 }
 
 // paused reports the end of the path's pause, if it is paused.
 func (e *Engine) paused(key poolKey) (time.Time, bool) {
 	e.mu.Lock()
-	l, t, changed := e.refresh(e.pool(key), key, e.now())
+	l, ts := e.refresh(e.pool(key), key, e.now())
 	e.mu.Unlock()
-	e.emitIf(key, t, changed)
+	e.emit(key, ts)
 	return l.until, l.state == StatePaused
 }
 
-func (e *Engine) emitIf(key poolKey, t Transition, changed bool) {
-	if !changed || e.OnTransition == nil {
+func (e *Engine) emit(key poolKey, ts []Transition) {
+	if e.OnTransition == nil {
 		return
 	}
-	t.Source, t.Provider = key.source, key.provider
-	e.OnTransition(t)
+	for _, t := range ts {
+		t.Source, t.Provider = key.source, key.provider
+		e.OnTransition(t)
+	}
 }
 
 // Paths returns the shaping state of every path the Engine has used,
@@ -793,7 +823,7 @@ func (e *Engine) Paths() []PathStatus {
 		e.mu.Lock()
 		p := e.pools[k]
 		now := e.now()
-		l, t, changed := e.refresh(p, k, now)
+		l, ts := e.refresh(p, k, now)
 		st := PathStatus{
 			Source: k.source, Provider: k.provider, State: l.state,
 			Limit: l.conns, Ceiling: l.ceiling, Rate: l.rate, RateCeiling: l.ceilRat,
@@ -801,7 +831,7 @@ func (e *Engine) Paths() []PathStatus {
 			Overrides: e.overridesOf(k, now),
 		}
 		e.mu.Unlock()
-		e.emitIf(k, t, changed)
+		e.emit(k, ts)
 		out = append(out, st)
 	}
 	return out

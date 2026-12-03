@@ -197,19 +197,36 @@ path (`Source` and `Provider`), every provider of one source (no
 one of the Engine's providers or a path it has used, else
 `ErrUnknownPath`, so a misspelled name fails instead of pausing nothing.
 A rate must be a finite number of at least `MinRate`; a pause stops a
-path instead. `CancelOverride` ends one, `Overrides` lists them. These
-are the writes an operator or an agent makes. An override with a `Key`
-is idempotent: the same `Key` again returns the override in force under
-its ID, changed to the new fields, so a retried request makes one
-override. `SetOverrides` takes the full list of keyed overrides from the
-caller's store, refuses it whole when one entry is invalid, and adds,
-changes and cancels to match, so every node applies the same list.
+path instead. `CancelOverride(id, actor, reason)` ends one with who and
+why, `Overrides` lists them. These are the writes an operator or an
+agent makes. An override with a `Key` is idempotent: the same request
+again returns the override in force and changes nothing, and the same
+`Key` with new fields changes it under its ID, so a retried request
+makes one override. `SetOverrides(actor, list)` takes the full list of
+keyed overrides from the caller's store, refuses it whole when one
+entry is invalid, and adds, changes and cancels (as `actor`) to match,
+so every node applies the same list.
 
 `Engine.Paths` returns each path's state, connection limit and ceiling,
 rate and rate ceiling, open and idle sessions, pause end, last signal and
 overrides. `OnTransition` receives each change with the limits before and
-after, the signal, and the actor and override behind it, for events and
-reports.
+after, its `Cause`, the signal, and the actor, override and reason
+behind it, for events and reports. Every override set, changed,
+cancelled or expired is a `Transition` on each path it holds, even when
+no limit moves, so an audit log built from `OnTransition` misses none:
+
+| `Cause` | When | Actor |
+|---|---|---|
+| `signal` | a signal lowered the limit or rate, or paused the path | none |
+| `ramp` | clean deliveries raised the limit, or a clean interval the rate | none |
+| `pause-ended` | a pause from a signal ended | none |
+| `override-set` | an override was added | the override's |
+| `override-changed` | a keyed override got new fields | the override's |
+| `override-cancelled` | an override was cancelled | the canceller's |
+| `override-expired` | an override reached its end | the override's |
+
+The values are a contract for stored events: new ones may be added, a
+value is never renamed.
 The limits live in the Engine's process: two Engines sending from the same
 address each apply their own. Scheduling of deferred items, retries and
 expiry belong to the `Queue`, and so does a signal with `ScopeDomain`

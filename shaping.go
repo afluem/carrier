@@ -169,7 +169,8 @@ const (
 	DeferralRatio       = 0.5
 )
 
-// Transition is a change of a path's state, connection limit or rate.
+// Transition is a change of a path's state, connection limit or rate, or
+// of the overrides that hold it.
 type Transition struct {
 	At       time.Time
 	Source   netip.Addr
@@ -187,11 +188,43 @@ type Transition struct {
 	Enhanced string
 	// Until is when a pause ends.
 	Until time.Time
-	// Actor and Override name who changed the path through which
-	// Override; both are empty for the Engine's own controllers.
+	// Cause is what made the change. Actor and Override name who changed
+	// the path through which Override, and Reason why: the override's
+	// reason when it was set, changed or expired, the canceller's when
+	// it was cancelled. All three are empty for the Engine's own
+	// controllers.
+	Cause    Cause
 	Actor    string
 	Override string
+	Reason   string
 }
+
+// Cause is what made a Transition. The values are a contract for stored
+// events: a new one may be added, a value is never renamed.
+type Cause string
+
+// Causes of a Transition.
+const (
+	// CauseSignal: a signal lowered the connection limit or rate, or
+	// paused the path (Transition.Signal).
+	CauseSignal Cause = "signal"
+	// CauseRamp: clean deliveries raised the connection limit, or a clean
+	// interval the rate, or a ceiling changed.
+	CauseRamp Cause = "ramp"
+	// CausePauseEnded: a pause from a signal ended.
+	CausePauseEnded Cause = "pause-ended"
+	// CauseOverrideSet: Engine.Override or SetOverrides added an override,
+	// whether or not it lowers a limit yet.
+	CauseOverrideSet Cause = "override-set"
+	// CauseOverrideChanged: an override with a Key in force got new
+	// fields.
+	CauseOverrideChanged Cause = "override-changed"
+	// CauseOverrideCancelled: CancelOverride or SetOverrides ended an
+	// override before its end.
+	CauseOverrideCancelled Cause = "override-cancelled"
+	// CauseOverrideExpired: an override reached its Until.
+	CauseOverrideExpired Cause = "override-expired"
+)
 
 // PathStatus is the shaping state of one path, for inspection.
 type PathStatus struct {

@@ -41,7 +41,8 @@ Instructions for coding agents working on this repository.
   functions, then the provider, then the defaults.
 - `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
   `Engine.Override`, `SetOverrides` (reconciles keyed overrides to the
-  caller's list, all or none), `CancelOverride`, `Overrides`, `set`
+  caller's list, all or none, cancelling as its actor),
+  `CancelOverride` (with the canceller's actor and reason), `Overrides`, `set`
   (adds an override or changes the one with its `Key`), `change` (applies
   an override and emits a transition on each path it holds), and
   `limits`, what a path may do at one moment. Writes to overrides hold
@@ -93,6 +94,12 @@ Instructions for coding agents working on this repository.
   A failure without a reply once the end of data was sent never sets it:
   it wraps `ErrUnconfirmed`, ends the attempt and sets
   `Outcome.Uncertain`, since the server may have the message.
+- `Transition.Cause` values are a stored contract, as `Outcome.Reason`:
+  add one with its README row and a test; never rename one. `refresh`
+  sets `ramp`, `pause-ended` and `override-expired` (it keeps the
+  overrides that held the path, `pool.held`, to tell an expiry);
+  `observe` sets `signal`; `change` emits one override cause per path,
+  whether or not a limit moved.
 - `Outcome.Reason` values are a stored contract: add one with its row in
   the README table and a case in `TestEveryOutcomeSaysWhy`; never rename
   one. The step that decides an outcome before a session sets it

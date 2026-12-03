@@ -36,7 +36,7 @@ func TestEveryOutcomeSaysWhy(t *testing.T) {
 	}
 	pause := func(d time.Duration) func(*carrier.Engine, *clock) string {
 		return func(e *carrier.Engine, clk *clock) string {
-			o, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "x", Until: clk.Now().Add(d)})
+			o, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Actor: "operator", Reason: "x", Until: clk.Now().Add(d)})
 			if err != nil {
 				panic(err)
 			}
@@ -67,7 +67,7 @@ func TestEveryOutcomeSaysWhy(t *testing.T) {
 			return ""
 		}, reason: carrier.ReasonRate, provider: "mx.example.com"},
 		{name: "an override's rate", setup: func(e *carrier.Engine, clk *clock) string {
-			o, err := e.Override(carrier.Override{Provider: "mx.example.com", Rate: 0.1, Reason: "x", Until: clk.Now().Add(time.Hour)})
+			o, err := e.Override(carrier.Override{Provider: "mx.example.com", Rate: 0.1, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)})
 			if err != nil {
 				panic(err)
 			}
@@ -75,7 +75,7 @@ func TestEveryOutcomeSaysWhy(t *testing.T) {
 		}, reason: carrier.ReasonRate, provider: "mx.example.com", override: true},
 		{name: "the path's rate below an override's", setup: func(e *carrier.Engine, clk *clock) string {
 			e.Rate = func(netip.Addr, string) float64 { return 0.1 }
-			if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Rate: 1, Reason: "x", Until: clk.Now().Add(time.Hour)}); err != nil {
+			if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Rate: 1, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)}); err != nil {
 				panic(err)
 			}
 			return ""

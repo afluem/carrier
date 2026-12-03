@@ -158,8 +158,11 @@ func (e *Engine) admissible(o Override) error {
 // e.omu, and returns it with its ID.
 func (e *Engine) set(o Override) Override {
 	if old, ok := e.keyed(o.Key); ok {
+		if old.same(o) {
+			return old
+		}
 		o.ID = old.ID
-		e.change(func(k poolKey) bool { return old.holds(k) || o.holds(k) }, o.Actor, o.ID, func() {
+		e.change(func(k poolKey) bool { return old.holds(k) || o.holds(k) }, o, CauseOverrideChanged, o.Actor, o.Reason, func() {
 			e.overrides = slices.DeleteFunc(e.overrides, func(x Override) bool { return x.ID == o.ID })
 			e.overrides = append(e.overrides, o)
 		})
@@ -168,8 +171,15 @@ func (e *Engine) set(o Override) Override {
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	o.ID = hex.EncodeToString(id)
-	e.change(o.holds, o.Actor, o.ID, func() { e.overrides = append(e.overrides, o) })
+	e.change(o.holds, o, CauseOverrideSet, o.Actor, o.Reason, func() { e.overrides = append(e.overrides, o) })
 	return o
+}
+
+// same reports whether x asks for what o is, its ID aside, so a
+// retried request changes nothing and emits nothing.
+func (o Override) same(x Override) bool {
+	return o.Key == x.Key && o.Source == x.Source && o.Provider == x.Provider && o.Connections == x.Connections &&
+		o.Rate == x.Rate && o.Pause == x.Pause && o.Reason == x.Reason && o.Actor == x.Actor && o.Until.Equal(x.Until)
 }
 
 // keyed returns the override in force with key, if key is set.
@@ -190,12 +200,16 @@ func (e *Engine) keyed(key string) (Override, bool) {
 
 // SetOverrides makes the overrides in force that have a Key exactly
 // those of want: it adds the new keys, changes those whose fields differ
-// and cancels the keys missing from want, each with its transitions; an
-// override without a Key is left alone. It refuses the whole list,
-// applying none, when an entry lacks a Key, repeats one, or Override
-// would refuse it. It returns want with their IDs, so the caller's store
-// can be the source of truth that every node applies.
-func (e *Engine) SetOverrides(want []Override) ([]Override, error) {
+// and cancels, as actor's, the keys missing from want, each with its
+// transitions; an override without a Key is left alone. It refuses the
+// whole list, applying none, without an actor, or when an entry lacks a
+// Key, repeats one, or Override would refuse it. It returns want with
+// their IDs, so the caller's store can be the source of truth that every
+// node applies.
+func (e *Engine) SetOverrides(actor string, want []Override) ([]Override, error) {
+	if actor == "" {
+		return nil, errors.New("carrier: SetOverrides needs an actor")
+	}
 	seen := map[string]bool{}
 	for _, o := range want {
 		switch {
@@ -213,7 +227,7 @@ func (e *Engine) SetOverrides(want []Override) ([]Override, error) {
 	defer e.omu.Unlock()
 	for _, o := range e.Overrides() {
 		if o.Key != "" && !seen[o.Key] {
-			e.cancel(o)
+			e.cancel(o, actor, "removed from the list of overrides")
 		}
 	}
 	out := make([]Override, 0, len(want))
@@ -262,6 +276,8 @@ func (o Override) check(now time.Time) error {
 	switch {
 	case o.Reason == "":
 		return errors.New("carrier: an override needs a reason")
+	case o.Actor == "":
+		return errors.New("carrier: an override needs an actor")
 	case math.IsNaN(o.Rate) || math.IsInf(o.Rate, 0):
 		return errors.New("carrier: an override's rate must be a finite number")
 	case !o.Pause && o.Connections <= 0 && o.Rate <= 0:
@@ -277,7 +293,10 @@ func (o Override) check(now time.Time) error {
 }
 
 // CancelOverride ends the override with id before it expires.
-func (e *Engine) CancelOverride(id string) error {
+func (e *Engine) CancelOverride(id, actor, reason string) error {
+	if actor == "" || reason == "" {
+		return errors.New("carrier: cancelling an override needs an actor and a reason")
+	}
 	e.omu.Lock()
 	defer e.omu.Unlock()
 	e.mu.Lock()
@@ -290,13 +309,13 @@ func (e *Engine) CancelOverride(id string) error {
 	if i < 0 {
 		return fmt.Errorf("carrier: no override %q", id)
 	}
-	e.cancel(o)
+	e.cancel(o, actor, reason)
 	return nil
 }
 
 // cancel removes o, under e.omu.
-func (e *Engine) cancel(o Override) {
-	e.change(o.holds, o.Actor, o.ID, func() {
+func (e *Engine) cancel(o Override, actor, reason string) {
+	e.change(o.holds, o, CauseOverrideCancelled, actor, reason, func() {
 		e.overrides = slices.DeleteFunc(e.overrides, func(x Override) bool { return x.ID == o.ID })
 	})
 }
@@ -316,28 +335,31 @@ func (e *Engine) Overrides() []Override {
 	return out
 }
 
-// change applies fn, which adds, changes or removes the override id, and
-// emits the transition it made on each path holds names, as actor's
-// through id.
-func (e *Engine) change(holds func(poolKey) bool, actor, id string, fn func()) {
+// change applies fn, which sets, changes or cancels the override o, and
+// emits one Transition of cause on each path holds names, as actor's
+// with reason, whether or not the path's limits moved.
+func (e *Engine) change(holds func(poolKey) bool, o Override, cause Cause, actor, reason string, fn func()) {
 	now := e.now()
 	type step struct {
 		key       poolKey
-		before, t Transition
-		cb, c     bool
+		before, t []Transition
+		from      limits
 	}
 	e.mu.Lock()
 	var steps []step
 	for k, p := range e.pools {
 		if holds(k) {
-			_, before, cb := e.refresh(p, k, now)
-			steps = append(steps, step{key: k, before: before, cb: cb})
+			from, before := e.refresh(p, k, now)
+			steps = append(steps, step{key: k, before: before, from: from})
 		}
 	}
 	fn()
 	for i := range steps {
 		p := e.pools[steps[i].key]
-		_, steps[i].t, steps[i].c = e.refresh(p, steps[i].key, now)
+		to, _ := e.refresh(p, steps[i].key, now)
+		t := steps[i].from.diff(to, now)
+		t.Cause, t.Actor, t.Override, t.Reason = cause, actor, o.ID, reason
+		steps[i].t = []Transition{t}
 		close(p.wake)
 		p.wake = make(chan struct{})
 	}
@@ -349,9 +371,8 @@ func (e *Engine) change(holds func(poolKey) bool, actor, id string, fn func()) {
 		return strings.Compare(a.key.provider, b.key.provider)
 	})
 	for _, s := range steps {
-		e.emitIf(s.key, s.before, s.cb)
-		s.t.Actor, s.t.Override = actor, id
-		e.emitIf(s.key, s.t, s.c)
+		e.emit(s.key, s.before)
+		e.emit(s.key, s.t)
 	}
 }
 
@@ -394,10 +415,15 @@ func (l limits) transition(to limits, now time.Time) (Transition, bool) {
 	if l.state == to.state && l.conns == to.conns && l.rate == to.rate {
 		return Transition{}, false
 	}
+	return l.diff(to, now), true
+}
+
+// diff is the Transition from l to to, changed or not.
+func (l limits) diff(to limits, now time.Time) Transition {
 	return Transition{
 		At: now, From: l.state, To: to.state, Limit: l.conns, NewLimit: to.conns, Ceiling: to.ceiling,
 		Rate: l.rate, NewRate: to.rate, RateCeiling: to.ceilRat, Until: to.until,
-	}, true
+	}
 }
 
 // limits combines the path's controllers with its overrides, dropping the
