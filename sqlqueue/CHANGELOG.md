@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/afluem/carrier/compare/sqlqueue/v0.1.0...sqlqueue/v0.1.1) (2026-12-03)
+
+
+### Fixed
+
+* **sqlqueue:** store a repeated deferral once ([f4d9e92](https://github.com/afluem/carrier/commit/f4d9e9239092d1895c6a4ef124b2e85b80927068))
+
 ## 0.1.0 (2026-12-03)
 
 
