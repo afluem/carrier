@@ -1,11 +1,13 @@
 package carrier_test
 
 import (
+	"context"
 	"errors"
 	"math"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,26 +230,86 @@ func TestRateOverrideOnlyIsRamping(t *testing.T) {
 	}
 }
 
-func TestForceSkipsPauseAndRate(t *testing.T) {
-	mx := newFakeMX(t)
+func TestForceSkipsASignalPauseAndRate(t *testing.T) {
+	var throttled atomic.Bool
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") && throttled.CompareAndSwap(false, true) {
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	})
 	clk := newClock()
 	e := engine(mx, &memQueue{})
 	e.Now = clk.Now
 	e.Rate = func(netip.Addr, string) float64 { return 0.1 }
-	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints", Until: clk.Now().Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
 	it := items(1, "example.com")[0]
+	if out := e.Deliver(t.Context(), it); out.Status != carrier.StatusDeferred {
+		t.Fatalf("outcome %+v, want the throttle", out)
+	}
+	if p := path(t, e); p.State != carrier.StatePaused {
+		t.Fatalf("path %+v, want paused by the signal", p)
+	}
 	if out := e.Deliver(t.Context(), it); !errors.Is(out.Err, carrier.ErrPaused) {
 		t.Fatalf("outcome %+v, want the pause", out)
 	}
 	it.Force = true
 	for i := range 2 {
 		if out := e.Deliver(t.Context(), it); out.Status != carrier.StatusDelivered {
-			t.Fatalf("forced item %d: %+v, want delivered through the pause and rate", i, out)
+			t.Fatalf("forced item %d: %+v, want delivered through the signal's pause and rate", i, out)
 		}
 	}
 	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 {
 		t.Errorf("path %+v, want still paused with no session kept", p)
+	}
+}
+
+func TestForceObeysAnOverride(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	pause, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := items(1, "example.com")[0]
+	it.Force = true
+	out := e.Deliver(t.Context(), it)
+	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(pause.Until) || mx.connections() != 0 {
+		t.Fatalf("forced item under an override pause: %+v, %d connections; want ErrPaused until %s and none", out, mx.connections(), pause.Until)
+	}
+	if err := e.CancelOverride(pause.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Rate: 0.1, Reason: "complaints", Until: clk.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.Deliver(t.Context(), it); out.Status != carrier.StatusDelivered {
+		t.Fatalf("first forced item under an override rate: %+v", out)
+	}
+	if out := e.Deliver(t.Context(), it); !errors.Is(out.Err, carrier.ErrRateLimited) || out.NotBefore.IsZero() {
+		t.Fatalf("second forced item: %+v, want the override's rate", out)
+	}
+}
+
+func TestForceObeysAPauseThatStartsBeforeTheSession(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	var pause carrier.Override
+	e.TLSPolicy = func(context.Context, string) (*carrier.TLSPolicy, error) {
+		var err error
+		pause, err = e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints", Until: clk.Now().Add(time.Hour)})
+		return nil, err
+	}
+	it := items(1, "example.com")[0]
+	it.Force = true
+	out := e.Deliver(t.Context(), it)
+	if !errors.Is(out.Err, carrier.ErrPaused) || mx.connections() != 0 {
+		t.Fatalf("forced item paused after admission: %+v, %d connections; want ErrPaused until %s and none", out, mx.connections(), pause.Until)
 	}
 }

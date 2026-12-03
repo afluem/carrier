@@ -43,8 +43,9 @@ type Item struct {
 	ID      string
 	Domain  string
 	Message Message
-	// Force sends the item through its path's pause and rate, as a test
-	// send asks; the path's connection limit still applies.
+	// Force sends the item through the pause and rate the Engine set on
+	// its path after a throttle signal, as a test send asks. An Override's
+	// pause, rate and connection limit still apply.
 	Force bool
 }
 
@@ -490,10 +491,14 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		p := e.pool(key)
 		now := e.now()
 		l, t, changed := e.refresh(p, key, now)
-		if l.state == StatePaused && !force {
+		until := l.until
+		if force {
+			until, _ = l.forced()
+		}
+		if !until.IsZero() {
 			e.mu.Unlock()
 			e.emitIf(key, t, changed)
-			return nil, pausedError(l.until)
+			return nil, pausedError(until)
 		}
 		kept := p.idle[:0]
 		for _, c := range p.idle {
@@ -543,25 +548,27 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 
 // admit waits for room in the path's rate, up to RateWait. A paused path
 // returns ErrPaused, a rate with no room within RateWait ErrRateLimited,
-// both with the time worth trying again.
+// both with the time worth trying again. A forced item obeys only the
+// overrides' pause and rate.
 func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time, error) {
-	if force {
-		return time.Time{}, nil
-	}
 	for {
 		e.mu.Lock()
 		p := e.pool(key)
 		now := e.now()
 		l, t, changed := e.refresh(p, key, now)
+		until, rate := l.until, l.rate
+		if force {
+			until, rate = l.forced()
+		}
 		var wait time.Duration
-		if l.state != StatePaused {
-			wait = take(&p.rate.tat, now, l.rate)
+		if until.IsZero() {
+			wait = take(&p.rate.tat, now, rate)
 		}
 		e.mu.Unlock()
 		e.emitIf(key, t, changed)
 		switch {
-		case l.state == StatePaused:
-			return l.until, pausedError(l.until)
+		case !until.IsZero():
+			return until, pausedError(until)
 		case wait == 0:
 			return time.Time{}, nil
 		case wait > RateWait:

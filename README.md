@@ -123,8 +123,9 @@ err := e.Run(ctx)
   `certificate-not-trusted` or `validation-failure`. A session that
   ended before STARTTLS, the clear-text retry after a failed handshake
   and a reused session are unreported, so each connection counts once.
-- `Item.Force` sends an item through its path's pause and rate, as a test
-  send asks; the connection limit still applies.
+- `Item.Force` sends an item through the pause and rate the Engine set on
+  its path after a throttle signal, as a test send asks. An Override's
+  pause, rate and connection limit still apply: an operator's stop holds.
 
 ## Shaping
 

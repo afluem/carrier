@@ -201,6 +201,15 @@ type limits struct {
 	rate    float64
 	ceilRat float64
 	until   time.Time
+	// hold and holdRate are what the overrides alone impose: the end of
+	// their pause and their lowest rate, which Item.Force never skips.
+	hold     time.Time
+	holdRate float64
+}
+
+// forced is the pause and rate a forced item obeys: an override's only.
+func (l limits) forced() (until time.Time, rate float64) {
+	return l.hold, l.holdRate
 }
 
 func (l limits) transition(to limits, now time.Time) (Transition, bool) {
@@ -229,8 +238,14 @@ func (p *pool) limits(now time.Time, ceiling int, rateCeiling float64) limits {
 		if o.Rate > 0 && (l.rate == 0 || o.Rate < l.rate) {
 			l.rate = o.Rate
 		}
+		if o.Rate > 0 && (l.holdRate == 0 || o.Rate < l.holdRate) {
+			l.holdRate = o.Rate
+		}
 		if o.Pause && o.Until.After(l.until) {
 			l.until = o.Until
+		}
+		if o.Pause && o.Until.After(l.hold) {
+			l.hold = o.Until
 		}
 	}
 	switch {
