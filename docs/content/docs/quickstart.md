@@ -1,7 +1,7 @@
 ---
 title: Quickstart
 weight: 2
-description: Install carrier, run an Engine on the in-memory queue, move to your own queue, and send one message by hand.
+description: Install carrier, run an Engine on a spool directory, pick a queue, and send one message by hand.
 ---
 
 ```bash
@@ -12,14 +12,19 @@ Go 1.26 or later.
 
 ## Run an Engine
 
-`memqueue.Queue` is a `Queue` in memory, so an Engine runs with no
-database:
+`spoolqueue.Queue` keeps the queue in a local directory, so an Engine
+runs with no database and loses nothing on a restart:
 
 ```go
-q := &memqueue.Queue{OnRecord: func(it carrier.Item, out carrier.Outcome) {
+q, err := spoolqueue.Open("/var/spool/carrier")
+if err != nil {
+	return err
+}
+defer q.Close()
+q.OnRecord = func(it carrier.Item, out carrier.Outcome) {
 	log.Println(it.ID, out.Status, out.Reason) // runs in parallel
-}}
-q.Add(carrier.Item{Domain: "example.com", Message: carrier.Message{From: from, To: to, Raw: raw}})
+}
+_, err = q.Add(ctx, carrier.Item{Domain: "example.com", Message: carrier.Message{From: from, To: to, Raw: raw}})
 
 e := &carrier.Engine{
 	Queue:    q,
@@ -29,20 +34,22 @@ e := &carrier.Engine{
 		return carrier.Source{Addr: public, Local: private, HELO: "o1.mail.example.org"}, nil
 	},
 }
-err := e.Run(ctx) // until ctx ends; give shutdown more than DataTimeout
+err = e.Run(ctx) // until ctx ends; give shutdown more than DataTimeout
 ```
 
 It claims the oldest due items first, at most `PerDomain` (10) of one
-domain in flight, and waits a minute after a deferral, doubled up to an
-hour. It loses every item when the process ends.
+domain in flight, waits a minute after a deferral, doubled up to an
+hour, and bounces an item still deferred after 5 days
+([Spool queue](../guides/spool-queue/)).
 
-## Use a durable queue
+## Pick a queue
 
-For production, `sqlqueue.Queue` keeps the items in PostgreSQL
-([PostgreSQL queue](../guides/postgres-queue/)). On another store,
-implement `Queue`: `Claim` returns due items, `Record` stores each
-outcome. Check it with `queuetest.Run`
-([Implementing a queue](../guides/implementing-a-queue/)).
+| Queue | Keeps items | For |
+|---|---|---|
+| `spoolqueue` | in a local directory, one process | most deployments, with no database |
+| `sqlqueue` | in PostgreSQL, a separate module | queueing in your own transaction, several processes on one table ([PostgreSQL queue](../guides/postgres-queue/)) |
+| `memqueue` | in memory, lost on exit | tests and examples |
+| your own | where you choose | another store; check it with `queuetest.Run` ([Implementing a queue](../guides/implementing-a-queue/)) |
 
 ## Handle every status
 

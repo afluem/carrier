@@ -1,7 +1,7 @@
 ---
 title: Go API
 weight: 1
-description: The public API of carrier, memqueue, sqlqueue, carriertest and queuetest.
+description: The public API of carrier, memqueue, spoolqueue, sqlqueue, carriertest and queuetest.
 ---
 
 The full documentation is on
@@ -41,6 +41,15 @@ Sentinel values for `errors.Is`. A delivery failure wraps one in an
   and examples. `Add` stores an item, `Len` counts them; `Lease`,
   `Backoff`, `PerDomain` and `Now` tune it; `OnRecord` receives each
   outcome. Not durable.
+
+## spoolqueue
+
+- `spoolqueue.Open`, `Queue`: a durable `carrier.Queue` in a local
+  directory ([Spool queue](../../guides/spool-queue/)). `Add` stores an
+  item, `Len` counts them, `Close` releases the directory; `Lease`,
+  `PerDomain`, `Backoff`, `GiveUpAfter` and `Now` tune it; `OnRecord`
+  receives each outcome once it is on disk.
+- `ErrLocked`, `ErrClosed`, `FormatVersion`.
 
 ## sqlqueue
 

@@ -101,6 +101,19 @@ Instructions for coding agents working on this repository.
   `NotBefore` (one minute doubled up to an hour), `Item.Claim` fencing,
   and `OnRecord`, called outside the lock and in parallel. Not durable;
   it is public API like the root package.
+- `spoolqueue/`: `Open`, `Queue`, the durable `carrier.Queue` in a
+  directory, standard library only. One file `<id>.msg` per item (a
+  JSON `meta` line, then the message), written through a `tmp-` file,
+  `fsync`, `rename` and `syncDir`; a deferral rewrites the file, a final
+  outcome removes it then syncs the directory. The index (`items`) and
+  the claims live in memory, as in `memqueue`; `load` reads the state
+  lines at `Open`. Each `entry`'s `io` mutex serializes its records,
+  and `writing` keeps `Claim` off an item whose record is on its way to
+  disk, so a deferral never brings back a deleted item. `lock_flock.go`
+  (flock) and `lock_other.go` (an `O_EXCL` file) own the directory. The
+  file format in `docs/content/docs/guides/spool-queue.md` is a stored
+  contract (`FormatVersion`), as are its measured rates
+  (`BenchmarkAddClaimDeliver`), updated when the write path changes.
 - `sqlqueue/`: its own Go module (`github.com/afluem/carrier/sqlqueue`,
   `replace ../` until the carrier release it needs is out), so pgx, its
   test driver, stays out of carrier's `go.mod`; not yet a

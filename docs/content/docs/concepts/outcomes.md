@@ -31,7 +31,7 @@ cause's message (`Error` keeps `Err` as text).
 | `destination` | `Engine.Destination` refused every address of the mail hosts (`ErrDestination`) |
 | `canceled` | the context ended the attempt |
 | `timeout` | no session on the path was free within `AttemptTimeout` (`ErrAttemptTimeout`) |
-| `expired` | the queue gave up on an item still deferred after its maximum age and recorded it as bounced (`sqlqueue`'s `GiveUpAfter`); the Engine never sets it |
+| `expired` | the queue gave up on an item still deferred after its maximum age and recorded it as bounced (`GiveUpAfter` of `spoolqueue` and `sqlqueue`); the Engine never sets it |
 
 The values are a contract for stored events: new ones may be added, a
 value is never renamed.

@@ -1,6 +1,6 @@
 ---
 title: PostgreSQL queue
-weight: 1
+weight: 2
 description: sqlqueue, the durable Queue on PostgreSQL - setup, claims, recording in your transaction, expiry, and the table it keeps.
 ---
 

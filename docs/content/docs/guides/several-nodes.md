@@ -1,6 +1,6 @@
 ---
 title: Running several nodes
-weight: 3
+weight: 4
 description: One owner per sending address, shared budgets through Admit, and moving an address between nodes.
 ---
 

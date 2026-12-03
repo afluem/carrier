@@ -1,11 +1,12 @@
 ---
 title: Implementing a queue
-weight: 2
+weight: 3
 description: The Queue contract - claims, leases, fencing, recording, fairness and shutdown, and the tests that check it.
 ---
 
 A `Queue` hands out due items (`Claim`) and stores each
-[outcome](../../concepts/outcomes/) (`Record`). carrier ships two:
+[outcome](../../concepts/outcomes/) (`Record`). carrier ships three:
+`spoolqueue` in a local directory ([Spool queue](../spool-queue/)),
 `sqlqueue` on PostgreSQL ([PostgreSQL queue](../postgres-queue/)) and
 `memqueue` in memory, the reference that shows each rule below in about
 a hundred lines. Implement your own for another store, or when the

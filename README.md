@@ -26,7 +26,7 @@ Go 1.26 or later. Depends only on the standard library and
 
 ```go
 e := &carrier.Engine{
-	Queue:    q, // memqueue to start, sqlqueue on PostgreSQL, or your own checked with queuetest.Run
+	Queue:    q, // spoolqueue on local disk, sqlqueue on PostgreSQL, memqueue for tests, or your own
 	Resolver: net.DefaultResolver,
 	Dialer:   carrier.Dialer{HELO: "mail.example.org"},
 	Route: func(ctx context.Context, it carrier.Item) (carrier.Source, error) {
@@ -41,8 +41,9 @@ A Gmail `421 4.7.28` pauses that sending address's path to Google and
 cuts its rate; the other paths keep sending.
 
 carrier does not accept mail, sign DKIM or coordinate nodes: the
-program that embeds it does. The queue can be `sqlqueue` on PostgreSQL,
-a separate module, or one you implement.
+program that embeds it does. The queue needs no database: `spoolqueue`
+keeps it in a local directory, as Postfix does; `sqlqueue` keeps it in
+PostgreSQL.
 
 ## Learn more
 
@@ -50,6 +51,8 @@ a separate module, or one you implement.
   every `Reason`, and when a delivery is uncertain.
 - [Shaping](https://afluem.github.io/carrier/docs/concepts/shaping/):
   how a path adapts to its provider.
+- [Spool queue](https://afluem.github.io/carrier/docs/guides/spool-queue/):
+  `spoolqueue`, what survives a crash, and its throughput.
 - [PostgreSQL queue](https://afluem.github.io/carrier/docs/guides/postgres-queue/):
   `sqlqueue`, its table and recording in your transaction.
 - [Implementing a queue](https://afluem.github.io/carrier/docs/guides/implementing-a-queue/):
