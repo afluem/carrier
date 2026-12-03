@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -454,5 +456,121 @@ func TestPathStatusSaysWhenTheRateSteps(t *testing.T) {
 	p := path(t, e)
 	if want := clk.Now().Add(10*time.Minute + carrier.RampInterval); p.RateBy != carrier.BoundController || !near(p.LearnedRate, 5) || !p.NextRateStep.Equal(want) {
 		t.Errorf("path %+v, want the cut rate to step at %s, the end of the pause plus %s", p, want, carrier.RampInterval)
+	}
+}
+
+func TestUnusedPathsAreForgotten(t *testing.T) {
+	var busy atomic.Bool
+	busy.Store(true)
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "MAIL") && busy.Load() {
+				return "421 4.7.0 too many connections, try later"
+			}
+			return ""
+		}
+	})
+	clk := newClock()
+	var rec transitions
+	e := engine(mx, &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	busy.Store(false)
+	clk.Add(carrier.DefaultPathTTL - time.Minute)
+	if p := e.Paths(); len(p) != 1 || p[0].Limit != carrier.InitialConnections-1 {
+		t.Fatalf("paths %+v, want the path kept within the TTL", p)
+	}
+	clk.Add(carrier.DefaultPathTTL)
+	if s, p := e.Snapshot(), e.Paths(); len(s.Paths) != 0 || len(p) != 0 {
+		t.Fatalf("snapshot %+v, paths %+v; want the unused path forgotten", s.Paths, p)
+	}
+	tr := rec.all()
+	if last := tr[len(tr)-1]; len(tr) != 2 || last.Cause != carrier.CausePathPruned || last.Limit != carrier.InitialConnections-1 || last.NewLimit != carrier.InitialConnections {
+		t.Errorf("transitions %+v, want the signal then the prune back to the start", tr)
+	}
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.Limit != carrier.InitialConnections || p.Last.Class != "" {
+		t.Errorf("path %+v, want a pruned path to start anew", p)
+	}
+}
+
+func TestPathsInUseAreKept(t *testing.T) {
+	throttle := func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	}
+	t.Run("paused", func(t *testing.T) {
+		clk := newClock()
+		e := engine(newFakeMX(t, throttle), &memQueue{})
+		e.Now, e.PathTTL = clk.Now, time.Minute
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+		e.Close()
+		clk.Add(5 * time.Minute)
+		if p := e.Paths(); len(p) != 1 {
+			t.Fatalf("paths %+v, want a paused path kept", p)
+		}
+		clk.Add(10 * time.Minute)
+		if p := e.Paths(); len(p) != 0 {
+			t.Errorf("paths %+v, want it forgotten after the pause", p)
+		}
+	})
+	t.Run("override", func(t *testing.T) {
+		clk := newClock()
+		var rec transitions
+		e := engine(newFakeMX(t), &memQueue{})
+		e.Now, e.OnTransition, e.PathTTL = clk.Now, rec.add, time.Minute
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+		e.Close()
+		o, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 1, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clk.Add(30 * time.Minute)
+		if p := e.Paths(); len(p) != 1 {
+			t.Fatalf("paths %+v, want a path an override holds kept", p)
+		}
+		clk.Add(time.Hour)
+		if p := e.Paths(); len(p) != 0 {
+			t.Fatalf("paths %+v, want it forgotten after the override", p)
+		}
+		var got []string
+		for _, x := range rec.all() {
+			got = append(got, fmt.Sprintf("%s %s", x.Cause, x.Override))
+		}
+		if want := []string{"override-set " + o.ID, "override-expired " + o.ID, "path-pruned "}; !slices.Equal(got, want) {
+			t.Errorf("transitions %q, want %q", got, want)
+		}
+	})
+	t.Run("session", func(t *testing.T) {
+		clk := newClock()
+		e := engine(newFakeMX(t), &memQueue{})
+		e.Now, e.PathTTL = clk.Now, time.Minute
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+		clk.Add(time.Hour)
+		if p := e.Paths(); len(p) != 1 || p[0].Idle != 1 {
+			t.Errorf("paths %+v, want a path with an idle session kept", p)
+		}
+	})
+}
+
+func TestRunForgetsUnusedPaths(t *testing.T) {
+	clk := newClock()
+	var rec transitions
+	e := engine(newFakeMX(t), &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	e.Close()
+	clk.Add(carrier.DefaultPathTTL)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := e.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tr := rec.all(); len(tr) != 1 || tr[0].Cause != carrier.CausePathPruned {
+		t.Errorf("transitions %+v, want Run to forget the unused path", tr)
 	}
 }

@@ -85,11 +85,12 @@ type PathState struct {
 	RateStep time.Time
 }
 
-// Snapshot returns the state of every path, ordered by source address and
-// provider, and the overrides in force, ordered by end, for the caller
-// to store; OnTransition is a moment worth storing it. Restore hands it
+// Snapshot returns the state of every path not forgotten (PathTTL),
+// ordered by source address and provider, and the overrides in force,
+// ordered by end, for the caller to store; OnTransition is a moment worth storing it. Restore hands it
 // to an Engine after a restart.
 func (e *Engine) Snapshot() Snapshot {
+	e.sweep(true)
 	overrides := e.Overrides()
 	e.mu.Lock()
 	defer e.mu.Unlock()

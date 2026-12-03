@@ -21,6 +21,7 @@ const (
 	DefaultConnections        = 5
 	DefaultMessagesPerSession = 10
 	DefaultIdleTimeout        = 30 * time.Second
+	DefaultPathTTL            = 24 * time.Hour
 	DefaultBatch              = 100
 	DefaultInterval           = time.Second
 )
@@ -243,6 +244,10 @@ type Engine struct {
 	MessagesPerSession int
 	// IdleTimeout is how long a session waits for the next message.
 	IdleTimeout time.Duration
+	// PathTTL is how long a path stays unused before the Engine forgets
+	// what it learned, if it has no session, pause or override then; 0 is
+	// DefaultPathTTL.
+	PathTTL time.Duration
 	// Batch is the most items one pass claims and delivers at once.
 	Batch int
 	// Interval is the pause between passes that found fewer than Batch
@@ -253,6 +258,7 @@ type Engine struct {
 
 	mu        sync.Mutex
 	pools     map[poolKey]*pool
+	swept     time.Time
 	overrides []Override
 	// omu orders the writes to overrides, so a Key is looked up and
 	// applied in one step.
@@ -275,6 +281,7 @@ type pool struct {
 	// held are the overrides that held the path at the last refresh, to
 	// tell an expiry.
 	held []Override
+	used time.Time
 }
 
 // route is where the attempts of one item leave from and under which
@@ -323,6 +330,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		if n >= e.batch() && err == nil {
 			continue
 		}
+		e.sweep(false)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -803,9 +811,10 @@ func (e *Engine) emit(key poolKey, ts []Transition) {
 	}
 }
 
-// Paths returns the shaping state of every path the Engine has used,
-// ordered by source address and provider.
+// Paths returns the shaping state of every path the Engine has used and
+// not forgotten (PathTTL), ordered by source address and provider.
 func (e *Engine) Paths() []PathStatus {
+	e.sweep(true)
 	e.mu.Lock()
 	keys := make([]poolKey, 0, len(e.pools))
 	for k := range e.pools {
@@ -821,7 +830,11 @@ func (e *Engine) Paths() []PathStatus {
 	out := make([]PathStatus, 0, len(keys))
 	for _, k := range keys {
 		e.mu.Lock()
-		p := e.pools[k]
+		p, ok := e.pools[k]
+		if !ok {
+			e.mu.Unlock()
+			continue
+		}
 		now := e.now()
 		l, ts := e.refresh(p, k, now)
 		st := PathStatus{
@@ -915,7 +928,52 @@ func (e *Engine) pool(key poolKey) *pool {
 		p = &pool{wake: make(chan struct{})}
 		e.pools[key] = p
 	}
+	p.used = e.now()
 	return p
+}
+
+// sweepEvery is the least time between two sweeps from Run.
+const sweepEvery = time.Minute
+
+// sweep forgets the paths prune finds, at most once per sweepEvery unless
+// always, and emits their transitions.
+func (e *Engine) sweep(always bool) {
+	type gone struct {
+		key poolKey
+		ts  []Transition
+	}
+	var out []gone
+	e.mu.Lock()
+	now := e.now()
+	if always || now.Sub(e.swept) >= sweepEvery {
+		e.swept = now
+		ttl := e.PathTTL
+		if ttl <= 0 {
+			ttl = DefaultPathTTL
+		}
+		for k, p := range e.pools {
+			if p.open > 0 || now.Sub(p.used) < ttl {
+				continue
+			}
+			_, ts := e.refresh(p, k, now)
+			if len(p.held) > 0 || now.Before(p.ctl.until) {
+				out = append(out, gone{key: k, ts: ts})
+				continue
+			}
+			if p.seenSet {
+				fresh := &pool{}
+				t := p.seen.diff(fresh.limits(now, e.ceiling(k), e.rateCeiling(k), nil), now)
+				t.Cause = CausePathPruned
+				ts = append(ts, t)
+			}
+			delete(e.pools, k)
+			out = append(out, gone{key: k, ts: ts})
+		}
+	}
+	e.mu.Unlock()
+	for _, g := range out {
+		e.emit(g.key, g.ts)
+	}
 }
 
 func (e *Engine) provider(domain string, hosts []string) string {

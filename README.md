@@ -230,9 +230,18 @@ no limit moves, so an audit log built from `OnTransition` misses none:
 | `override-changed` | a keyed override got new fields | the override's |
 | `override-cancelled` | an override was cancelled | the canceller's |
 | `override-expired` | an override reached its end | the override's |
+| `path-pruned` | the path was forgotten after `PathTTL` unused | none |
 
 The values are a contract for stored events: new ones may be added, a
 value is never renamed.
+
+A path unused for `Engine.PathTTL` (default 24 hours), with no session,
+signal pause or override, is forgotten: `Paths` and `Snapshot` leave it
+out, a `path-pruned` transition goes back to the starting limits, and
+its next use starts at `InitialConnections`. `Run` sweeps at most once a
+minute, `Paths` and `Snapshot` on each call, so memory and the snapshot
+stay bounded by the paths in use, not by every MX set ever seen.
+
 The limits live in the Engine's process: two Engines sending from the same
 address each apply their own. Scheduling of deferred items, retries and
 expiry belong to the `Queue`, and so does a signal with `ScopeDomain`

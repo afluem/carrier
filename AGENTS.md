@@ -26,7 +26,9 @@ Instructions for coding agents working on this repository.
   controllers and the overrides that hold it into `limits` and reports the
   difference from the last `limits` seen as a `Transition`, so every
   change (a signal, a ramp step, a pause or override that ended) is
-  emitted once. `admit` takes the item's rate token after the MX
+  emitted once. `sweep` forgets a path unused for `PathTTL` with no
+  session, pause or override (`pool.used`, set by `pool`), emitting
+  `path-pruned`; `Run`, `Paths` and `Snapshot` call it. `admit` takes the item's rate token after the MX
   lookup, which names the provider, and before any address lookup or
   session. `Paths` and `OnTransition` expose the state.
 - `shaping.go`: `Classify` and the ordered `shapingRules` (enhanced
@@ -102,7 +104,7 @@ Instructions for coding agents working on this repository.
   sets `ramp`, `pause-ended` and `override-expired` (it keeps the
   overrides that held the path, `pool.held`, to tell an expiry);
   `observe` sets `signal`; `change` emits one override cause per path,
-  whether or not a limit moved.
+  whether or not a limit moved; `sweep` sets `path-pruned`.
 - `Outcome.Reason` values are a stored contract: add one with its row in
   the README table and a case in `TestEveryOutcomeSaysWhy`; never rename
   one. The step that decides an outcome before a session sets it

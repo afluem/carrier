@@ -224,6 +224,10 @@ const (
 	CauseOverrideCancelled Cause = "override-cancelled"
 	// CauseOverrideExpired: an override reached its Until.
 	CauseOverrideExpired Cause = "override-expired"
+	// CausePathPruned: the path went unused for Engine.PathTTL with no
+	// session, pause or override, and the Engine forgot it; its next use
+	// starts at InitialConnections and the rate ceiling.
+	CausePathPruned Cause = "path-pruned"
 )
 
 // PathStatus is the shaping state of one path, for inspection.
