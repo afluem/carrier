@@ -107,8 +107,8 @@ var (
 	// ErrTooLarge: the message is larger than the SIZE the server
 	// announced (RFC 1870).
 	ErrTooLarge = errors.New("carrier: the message is larger than the server accepts")
-	// ErrAddress: an address holds a character an SMTP command cannot
-	// carry.
+	// ErrAddress: an address or the HELO name holds a character an SMTP
+	// command cannot carry.
 	ErrAddress = errors.New("carrier: invalid address")
 	// ErrClosed: the session is closed or broken and takes no more
 	// transactions.

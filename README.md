@@ -51,7 +51,9 @@ What a session does:
   (`Verified`); `TLSRequired` fails without STARTTLS or a certificate
   valid for the host, as an MTA-STS policy in enforce mode needs; a failed
   handshake wraps `ErrTLSHandshake` and the certificate error.
-- EHLO, falling back to HELO when the server refuses EHLO.
+- EHLO, falling back to HELO when the server refuses EHLO. A HELO name
+  with a space, a control character or a non-ASCII byte is refused before
+  the connection (`ErrAddress`), so it cannot inject a command.
 - `SIZE` (refuses a message over the announced size before MAIL),
   `8BITMIME` (`BODY=8BITMIME` for an 8-bit message) and `SMTPUTF8` (a
   non-ASCII address needs it).

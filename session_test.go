@@ -433,3 +433,44 @@ func TestAnUnconfirmedSendBreaksTheSession(t *testing.T) {
 		t.Errorf("second Send: %v, want ErrClosed", err)
 	}
 }
+
+func TestDialRefusesAnInvalidHELO(t *testing.T) {
+	mx := newFakeMX(t)
+	for _, name := range []string{"o1.example.org\r\nNOOP injected", "o1.example.org\nRSET", "o1 example.org", "o1.exampl\x00e.org", "o1.exámple.org", "o1.example.org\x7f"} {
+		d := dialer(mx)
+		d.HELO = name
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		var ce *carrier.Error
+		if !errors.As(err, &ce) || !errors.Is(err, carrier.ErrAddress) || ce.Stage != bounce.StageHELO || !ce.Temporary || !ce.Session {
+			t.Errorf("Dial with HELO %q: %v, want a temporary session error wrapping ErrAddress", name, err)
+		}
+	}
+	if n := mx.connections(); n != 0 {
+		t.Errorf("%d connections, want none for an invalid HELO", n)
+	}
+	for _, name := range []string{"o1.example.org", "[192.0.2.1]", "[IPv6:2001:db8::1]"} {
+		d := dialer(mx)
+		d.HELO = name
+		s, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		if err != nil {
+			t.Errorf("Dial with HELO %q: %v", name, err)
+			continue
+		}
+		_ = s.Close()
+	}
+	if got := mx.got(); !slices.Contains(got, "EHLO [IPv6:2001:db8::1]") {
+		t.Errorf("lines %q, want the address literal in EHLO", got)
+	}
+}
+
+func TestAnEngineWithAnInvalidHELODefers(t *testing.T) {
+	mx := newFakeMX(t)
+	e := engine(mx, &memQueue{})
+	e.Route = func(context.Context, carrier.Item) (carrier.Source, error) {
+		return carrier.Source{HELO: "o1.example.org\r\nNOOP injected"}, nil
+	}
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Status != carrier.StatusDeferred || !errors.Is(out.Err, carrier.ErrAddress) || mx.connections() != 0 {
+		t.Fatalf("outcome %s %v, %d connections; want deferred on ErrAddress before any connection", out.Status, out.Err, mx.connections())
+	}
+}

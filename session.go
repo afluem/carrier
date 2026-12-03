@@ -49,7 +49,8 @@ const (
 // durations take the defaults.
 type Dialer struct {
 	// HELO is the name sent in EHLO, which should be the reverse DNS name
-	// of LocalAddr.
+	// of LocalAddr. Dial refuses one with a space, a control character or
+	// a non-ASCII byte, before it connects.
 	HELO string
 	// LocalAddr is the local address the connection leaves from, such as
 	// the private address behind a sending IP.
@@ -95,6 +96,9 @@ type Session struct {
 func (d *Dialer) Dial(ctx context.Context, host string, addr netip.Addr) (*Session, error) {
 	cfg := d.withDefaults()
 	remote := net.JoinHostPort(addr.String(), strconv.Itoa(cfg.Port))
+	if !validHELO(cfg.HELO) {
+		return nil, &Error{Stage: bounce.StageHELO, Reply: Reply{Remote: remote}, Temporary: true, Session: true, Err: fmt.Errorf("%w: HELO name %q", ErrAddress, cfg.HELO)}
+	}
 	nd := net.Dialer{Timeout: cfg.DialTimeout, LocalAddr: cfg.LocalAddr}
 	conn, err := nd.DialContext(ctx, "tcp", remote)
 	if err != nil {
@@ -106,6 +110,17 @@ func (d *Dialer) Dial(ctx context.Context, host string, addr netip.Addr) (*Sessi
 		return nil, err
 	}
 	return s, nil
+}
+
+// validHELO reports whether name can go in EHLO as one argument: no
+// space, control character or non-ASCII byte.
+func validHELO(name string) bool {
+	for i := range len(name) {
+		if name[i] <= ' ' || name[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Dialer) withDefaults() Dialer {
@@ -268,7 +283,8 @@ var queuedAs = regexp.MustCompile(`(?i)\bqueued as ([A-Za-z0-9._-]+)`)
 
 // Send runs one transaction. It returns an *Error when the server took
 // the message for no recipient: a refused MAIL, every recipient refused
-// (the last refusal), a refused DATA or a refused message. After a
+// (the first temporary refusal, else the last), a refused DATA or a
+// refused message. After a
 // failure with a reply, Reset readies the session for the next message;
 // a failure without one breaks the session.
 func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
