@@ -22,7 +22,7 @@ Instructions for coding agents working on this repository.
   every session until `Run`): one `pool` per (`Source.Addr`, provider) with its open
   count and idle sessions, keyed again by host and address; `acquire`
   waits on the pool's `wake` channel, which `release` and `observe`
-  close. Each pool holds the path's `controller` and `rateCtl`; the
+  close, until `route.startBy` (`AttemptTimeout`, real time). Each pool holds the path's `controller` and `rateCtl`; the
   overrides live on the Engine (`Engine.overrides`), each holding the
   paths it names (`Override.holds`); `refresh` combines the pool's
   controllers and the overrides that hold it into `limits` and reports the
@@ -118,6 +118,9 @@ Instructions for coding agents working on this repository.
 - A `DefaultProviders` entry carries its `Source` and a suffix checked
   with `dig MX` against the provider's domains; the README table and its
   date change with it.
+- `AttemptTimeout` bounds only the wait for a session (`acquire`); never
+  cut a started transaction with a deadline, which would make a sent
+  message `Uncertain`.
 - `Item.Force` skips only the pause and rate the Engine set after a
   signal (`limits.forced`, `admit`, `acquire`), never an Override's
   pause, rate or connection limit.

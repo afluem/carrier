@@ -88,6 +88,7 @@ JSON with the cause's message (`Error` keeps `Err` as text):
 | `tls-policy` | the enforced TLS policy names no mail host (`ErrPolicyHosts`) |
 | `invalid` | an address or the HELO name cannot go in a command (`ErrAddress`) |
 | `canceled` | the context ended the attempt |
+| `timeout` | no session on the path was free within `AttemptTimeout` (`ErrAttemptTimeout`) |
 
 The values are a contract for stored events: new ones may be added, a
 value is never renamed. A
@@ -98,6 +99,16 @@ message, so the Engine does not resend it within the attempt and sets
 `Outcome.Uncertain` on the deferral. Retrying it later risks a duplicate,
 as any MTA does in that window (RFC 5321 section 6.1); the queue may hold
 it for a person instead. Carrier does not deliver exactly once.
+
+An attempt waits for a session on its path at most `Engine.AttemptTimeout`
+(5 minutes), measured from the start of `Deliver`; past it, the item is
+deferred with the reason `timeout` and no `NotBefore`, so the queue's own
+backoff decides. A transaction once started is never cut by it, since
+cutting after the message was sent makes it uncertain; it runs under the
+`Dialer` timeouts instead. A queue's lease must therefore exceed
+`AttemptTimeout` plus one transaction (`DataTimeout` and a few
+`CommandTimeout`s): with the defaults, more than 9 minutes. Otherwise
+another claim may take an item still in flight and deliver it again.
 
 `Once` calls `Record` up to `RecordTries` (3) times for an outcome, each
 within `RecordTimeout` (10s), so `Record` must be idempotent: the same

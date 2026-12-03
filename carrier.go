@@ -162,6 +162,9 @@ var (
 	// ErrPaused: the path from the source to the provider is paused after
 	// a throttle signal; Outcome.NotBefore says until when.
 	ErrPaused = errors.New("carrier: the path is paused")
+	// ErrAttemptTimeout: the attempt could not start a transaction within
+	// Engine.AttemptTimeout, waiting for a session on its path.
+	ErrAttemptTimeout = errors.New("carrier: no session within the attempt timeout")
 )
 
 func stageName(s bounce.Stage) string {

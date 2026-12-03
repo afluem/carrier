@@ -652,3 +652,62 @@ func TestCloseEndsSessionsInUse(t *testing.T) {
 		t.Errorf("path %+v, want Run to close the idle sessions as it ends", p)
 	}
 }
+
+func TestAnAttemptWaitsForASessionAtMostAttemptTimeout(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if line == "." {
+				time.Sleep(300 * time.Millisecond)
+			}
+			return ""
+		}
+	})
+	q := &memQueue{items: items(5, "example.com")}
+	e := engine(mx, q)
+	e.Connections = func(netip.Addr, string) int { return 1 }
+	e.AttemptTimeout = 450 * time.Millisecond
+	start := time.Now()
+	if _, err := e.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+	delivered, timedOut := 0, 0
+	for id, out := range q.outcomes {
+		switch {
+		case out.Status == carrier.StatusDelivered:
+			delivered++
+		case out.Reason == carrier.ReasonTimeout && out.Status == carrier.StatusDeferred && errors.Is(out.Err, carrier.ErrAttemptTimeout) &&
+			len(out.Sessions) == 0 && out.NotBefore.IsZero():
+			timedOut++
+		default:
+			t.Errorf("item %s: outcome %+v, want delivered or timed out", id, out)
+		}
+	}
+	if delivered != 2 || timedOut != 3 || took > 2*time.Second {
+		t.Errorf("delivered %d, timed out %d in %s; want the two that started within 450ms delivered and the rest deferred", delivered, timedOut, took)
+	}
+}
+
+func TestAnAttemptStopsWaitingAtAttemptTimeout(t *testing.T) {
+	inData := make(chan struct{})
+	var once sync.Once
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if line == "." {
+				once.Do(func() { close(inData) })
+				time.Sleep(time.Second)
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Connections = func(netip.Addr, string) int { return 1 }
+	e.AttemptTimeout = 100 * time.Millisecond
+	go e.Deliver(t.Context(), items(1, "example.com")[0])
+	<-inData
+	start := time.Now()
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if took := time.Since(start); out.Reason != carrier.ReasonTimeout || took > 600*time.Millisecond {
+		t.Errorf("outcome %s after %s, want a timeout near 100ms, not when the slot frees", out.Reason, took)
+	}
+}

@@ -22,6 +22,7 @@ const (
 	DefaultMessagesPerSession = 10
 	DefaultIdleTimeout        = 30 * time.Second
 	DefaultPathTTL            = 24 * time.Hour
+	DefaultAttemptTimeout     = 5 * time.Minute
 	// RecordTries is how many times Once calls Queue.Record for one
 	// outcome, each within RecordTimeout, before OnRecordError.
 	RecordTries     = 3
@@ -110,6 +111,9 @@ const (
 	ReasonInvalid Reason = "invalid"
 	// ReasonCanceled: the context ended the attempt.
 	ReasonCanceled Reason = "canceled"
+	// ReasonTimeout: no session was free within Engine.AttemptTimeout
+	// (ErrAttemptTimeout).
+	ReasonTimeout Reason = "timeout"
 )
 
 // Status is what an attempt came to.
@@ -252,6 +256,13 @@ type Engine struct {
 	MessagesPerSession int
 	// IdleTimeout is how long a session waits for the next message.
 	IdleTimeout time.Duration
+	// AttemptTimeout is how long an attempt may wait for a session before
+	// it starts a transaction; then it is deferred with ReasonTimeout. A
+	// transaction once started runs to its end under the Dialer's
+	// timeouts, so a queue's lease must exceed AttemptTimeout plus one
+	// transaction (DataTimeout and a few CommandTimeouts): with the
+	// defaults, 5 + 4 minutes. 0 is DefaultAttemptTimeout.
+	AttemptTimeout time.Duration
 	// PathTTL is how long a path stays unused before the Engine forgets
 	// what it learned, if it has no session, pause or override then; 0 is
 	// DefaultPathTTL.
@@ -305,6 +316,8 @@ type route struct {
 	key    poolKey
 	policy *TLSPolicy
 	force  bool
+	// startBy is the latest time a transaction may start.
+	startBy time.Time
 }
 
 type conn struct {
@@ -435,6 +448,7 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 }
 
 func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
+	start := time.Now()
 	var src Source
 	if e.Route != nil {
 		var err error
@@ -460,7 +474,11 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
 		return out
 	}
-	r := route{src: src, key: key, force: item.Force}
+	timeout := e.AttemptTimeout
+	if timeout <= 0 {
+		timeout = DefaultAttemptTimeout
+	}
+	r := route{src: src, key: key, force: item.Force, startBy: start.Add(timeout)}
 	if e.TLSPolicy != nil {
 		if r.policy, err = e.TLSPolicy(ctx, item.Domain); err != nil {
 			out.Status, out.Reason, out.Err = StatusDeferred, ReasonPolicyLookup, &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("TLS policy of %s: %w", item.Domain, err)}
@@ -556,7 +574,7 @@ func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, a
 // handshake is tried once more in clear text.
 func (e *Engine) session(ctx context.Context, r route, host string, addr netip.Addr, fresh bool, out *Outcome) (*conn, error) {
 	src, key := r.src, r.key
-	c, err := e.acquire(ctx, key, host, addr, fresh, r.force, r.policy.enforced())
+	c, err := e.acquire(ctx, key, host, addr, fresh, r.force, r.policy.enforced(), r.startBy)
 	if err != nil {
 		var pe *Error
 		if errors.As(err, &pe) {
@@ -608,9 +626,14 @@ func (e *Engine) session(ctx context.Context, r route, host string, addr netip.A
 
 // acquire returns an idle session to addr of host, or nil with a slot to
 // open one. A full pool closes an idle session to another address, else
-// waits until a session is released. A paused path returns ErrPaused.
-func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh, force, verified bool) (*conn, error) {
+// waits until a session is released, until startBy (ErrAttemptTimeout).
+// A paused path returns ErrPaused.
+func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh, force, verified bool, startBy time.Time) (*conn, error) {
 	for {
+		left := time.Until(startBy)
+		if left <= 0 {
+			return nil, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ErrAttemptTimeout}
+		}
 		var stale []*conn
 		e.mu.Lock()
 		p := e.pool(key)
@@ -663,11 +686,15 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 		if got != nil || slot {
 			return got, nil
 		}
+		timer := time.NewTimer(left)
 		select {
 		case <-wake:
+		case <-timer.C:
 		case <-ctx.Done():
+			timer.Stop()
 			return nil, ctx.Err()
 		}
+		timer.Stop()
 	}
 }
 
@@ -952,6 +979,8 @@ func reasonOf(out Outcome) (Reason, string) {
 		return ReasonRate, r.override
 	case errors.Is(out.Err, ErrUnconfirmed):
 		return ReasonUnconfirmed, ""
+	case errors.Is(out.Err, ErrAttemptTimeout):
+		return ReasonTimeout, ""
 	case errors.Is(out.Err, context.Canceled), errors.Is(out.Err, context.DeadlineExceeded):
 		return ReasonCanceled, ""
 	case errors.Is(out.Err, ErrAddress):
