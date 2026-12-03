@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/afluem/carrier"
+	"github.com/afluem/carrier/carriertest"
 )
 
 func TestProviderOf(t *testing.T) {
@@ -45,14 +46,14 @@ func TestSite(t *testing.T) {
 	}
 }
 
-func providerEngine(mx *fakeMX) *carrier.Engine {
+func providerEngine(mx *carriertest.MX) *carrier.Engine {
 	e := engine(mx, &memQueue{})
-	e.Resolver = resolver{
-		mx: map[string][]*net.MX{
+	e.Resolver = carriertest.Resolver{
+		MX: map[string][]*net.MX{
 			"example.com": {{Host: "in1.tiny.example.", Pref: 10}},
 			"example.net": {{Host: "in2.tiny.example.", Pref: 10}},
 		},
-		ip: map[string][]netip.Addr{"in1.tiny.example": {local}, "in2.tiny.example": {local}},
+		IP: map[string][]netip.Addr{"in1.tiny.example": {local}, "in2.tiny.example": {local}},
 	}
 	e.Providers = []carrier.Provider{{Name: "tiny", MXSuffixes: []string{".tiny.example"}, Connections: 2, MessagesPerSession: 2, Source: "proposal"}}
 	e.MessagesPerSession = 100
@@ -60,7 +61,7 @@ func providerEngine(mx *fakeMX) *carrier.Engine {
 }
 
 func TestProviderCeilings(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := providerEngine(mx)
 	for _, domain := range []string{"example.com", "example.net", "example.com", "example.com"} {
 		if out := e.Deliver(t.Context(), items(1, domain)[0]); out.Status != carrier.StatusDelivered {
@@ -71,13 +72,13 @@ func TestProviderCeilings(t *testing.T) {
 	if p.Provider != "tiny" || p.Ceiling != 2 || p.Limit != 2 {
 		t.Errorf("path %+v, want one path to tiny with its ceiling of 2", p)
 	}
-	if mx.connections() != 3 {
-		t.Errorf("connections %d, want 3: two hosts, then a new session after 2 messages to in1", mx.connections())
+	if mx.Connections() != 3 {
+		t.Errorf("connections %d, want 3: two hosts, then a new session after 2 messages to in1", mx.Connections())
 	}
 }
 
 func TestProviderRateAndOverrides(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
 	e := providerEngine(mx)
 	e.Now = clk.Now
@@ -98,7 +99,7 @@ func TestProviderRateAndOverrides(t *testing.T) {
 }
 
 func TestProviderFunc(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := providerEngine(mx)
 	e.Provider = func(domain string, _ []string) string {
 		if domain == "example.net" {
@@ -115,7 +116,7 @@ func TestProviderFunc(t *testing.T) {
 }
 
 func TestNoProviders(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := providerEngine(mx)
 	e.Providers = []carrier.Provider{}
 	e.Deliver(t.Context(), items(1, "example.com")[0])
@@ -127,11 +128,11 @@ func TestNoProviders(t *testing.T) {
 }
 
 func TestDefaultProvidersApply(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := engine(mx, &memQueue{})
-	e.Resolver = resolver{
-		mx: map[string][]*net.MX{"example.com": {{Host: "gmail-smtp-in.l.google.com.", Pref: 5}}},
-		ip: map[string][]netip.Addr{"gmail-smtp-in.l.google.com": {local}},
+	e.Resolver = carriertest.Resolver{
+		MX: map[string][]*net.MX{"example.com": {{Host: "gmail-smtp-in.l.google.com.", Pref: 5}}},
+		IP: map[string][]netip.Addr{"gmail-smtp-in.l.google.com": {local}},
 	}
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	if p := path(t, e); p.Provider != "google" || p.Ceiling != 5 {

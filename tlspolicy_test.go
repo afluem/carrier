@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/afluem/carrier"
+	"github.com/afluem/carrier/carriertest"
 )
 
 func TestTLSPolicyMatches(t *testing.T) {
@@ -38,55 +39,59 @@ func TestTLSResults(t *testing.T) {
 	testing_ := &carrier.TLSPolicy{Type: carrier.PolicySTS, ID: "20261202", MX: []string{"mx.example.com"}}
 	enforce := &carrier.TLSPolicy{Type: carrier.PolicySTS, ID: "20261202", Enforce: true, MX: []string{"*.example.com"}}
 	otherMX := &carrier.TLSPolicy{Type: carrier.PolicySTS, ID: "20261202", MX: []string{"mx.example.org"}}
-	valid := func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
+	valid := func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
 		cfg, roots := certificate(t, "mx.example.com")
-		return func(m *fakeMX) { m.tls = cfg }, roots
+		return func(m *carriertest.MX) { m.TLS = cfg }, roots
 	}
 	for _, tc := range []struct {
 		name    string
-		server  func(t *testing.T) (func(*fakeMX), *x509.CertPool)
+		server  func(t *testing.T) (func(*carriertest.MX), *x509.CertPool)
 		policy  *carrier.TLSPolicy
 		status  carrier.Status
 		results []carrier.TLSResult
 	}{
-		{"no starttls", func(*testing.T) (func(*fakeMX), *x509.CertPool) { return func(*fakeMX) {}, x509.NewCertPool() }, nil, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSStartTLSNotSupported}},
+		{"no starttls", func(*testing.T) (func(*carriertest.MX), *x509.CertPool) {
+			return func(*carriertest.MX) {}, x509.NewCertPool()
+		}, nil, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSStartTLSNotSupported}},
 		{"verified", valid, nil, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSSuccess}},
 		{"verified under testing", valid, testing_, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSSuccess}},
-		{"untrusted without a policy", func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
+		{"untrusted without a policy", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
 			cfg, _ := certificate(t, "mx.example.com")
-			return func(m *fakeMX) { m.tls = cfg }, x509.NewCertPool()
+			return func(m *carriertest.MX) { m.TLS = cfg }, x509.NewCertPool()
 		}, nil, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSSuccess}},
-		{"untrusted under testing", func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
+		{"untrusted under testing", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
 			cfg, _ := certificate(t, "mx.example.com")
-			return func(m *fakeMX) { m.tls = cfg }, x509.NewCertPool()
+			return func(m *carriertest.MX) { m.TLS = cfg }, x509.NewCertPool()
 		}, testing_, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSCertificateNotTrusted}},
-		{"another host under testing", func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
+		{"another host under testing", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
 			cfg, roots := certificate(t, "other.example.net")
-			return func(m *fakeMX) { m.tls = cfg }, roots
+			return func(m *carriertest.MX) { m.TLS = cfg }, roots
 		}, testing_, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSCertificateHostMismatch}},
-		{"expired under testing", func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
-			cfg, roots := certificateUntil(t, "mx.example.com", time.Now().Add(-time.Hour))
-			return func(m *fakeMX) { m.tls = cfg }, roots
+		{"expired under testing", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
+			cfg, roots := carriertest.Certificate(t, "mx.example.com", time.Now().Add(-time.Hour))
+			return func(m *carriertest.MX) { m.TLS = cfg }, roots
 		}, testing_, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSCertificateExpired}},
 		{"host outside the testing policy", valid, otherMX, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSValidationFailure}},
-		{"untrusted under enforce", func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
+		{"untrusted under enforce", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
 			cfg, _ := certificate(t, "mx.example.com")
-			return func(m *fakeMX) { m.tls = cfg }, x509.NewCertPool()
+			return func(m *carriertest.MX) { m.TLS = cfg }, x509.NewCertPool()
 		}, enforce, carrier.StatusDeferred, []carrier.TLSResult{carrier.TLSCertificateNotTrusted}},
-		{"no starttls under enforce", func(*testing.T) (func(*fakeMX), *x509.CertPool) { return func(*fakeMX) {}, x509.NewCertPool() }, enforce, carrier.StatusDeferred, []carrier.TLSResult{carrier.TLSStartTLSNotSupported}},
+		{"no starttls under enforce", func(*testing.T) (func(*carriertest.MX), *x509.CertPool) {
+			return func(*carriertest.MX) {}, x509.NewCertPool()
+		}, enforce, carrier.StatusDeferred, []carrier.TLSResult{carrier.TLSStartTLSNotSupported}},
 		{"verified under enforce", valid, enforce, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSSuccess}},
-		{"broken handshake falls back", func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
+		{"broken handshake falls back", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
 			cfg, roots := certificate(t, "mx.example.com")
-			return func(m *fakeMX) { m.tls, m.breakTLS = cfg, true }, roots
+			return func(m *carriertest.MX) { m.TLS, m.BreakTLS = cfg, true }, roots
 		}, nil, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSValidationFailure, carrier.TLSUnreported}},
-		{"broken handshake under testing", func(t *testing.T) (func(*fakeMX), *x509.CertPool) {
+		{"broken handshake under testing", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
 			cfg, roots := certificate(t, "mx.example.com")
-			return func(m *fakeMX) { m.tls, m.breakTLS = cfg, true }, roots
+			return func(m *carriertest.MX) { m.TLS, m.BreakTLS = cfg, true }, roots
 		}, testing_, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSValidationFailure, carrier.TLSUnreported}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opt, roots := tc.server(t)
-			mx := newFakeMX(t, opt)
+			mx := carriertest.NewMX(t, opt)
 			e := engine(mx, &memQueue{})
 			e.Dialer.RootCAs = roots
 			e.TLSPolicy = policyFor(tc.policy)
@@ -105,13 +110,13 @@ func TestTLSResults(t *testing.T) {
 
 func TestEnforcedPolicyLimitsHosts(t *testing.T) {
 	cfg, roots := certificate(t, "mx.example.com")
-	mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
 	e := engine(mx, &memQueue{})
 	e.Dialer.RootCAs = roots
 	e.Dialer.DialTimeout = 200 * time.Millisecond
-	e.Resolver = resolver{
-		mx: map[string][]*net.MX{"example.com": {{Host: "rogue.example.net.", Pref: 5}, {Host: "mx.example.com.", Pref: 10}}},
-		ip: map[string][]netip.Addr{"rogue.example.net": {dead}, "mx.example.com": {local}},
+	e.Resolver = carriertest.Resolver{
+		MX: map[string][]*net.MX{"example.com": {{Host: "rogue.example.net.", Pref: 5}, {Host: "mx.example.com.", Pref: 10}}},
+		IP: map[string][]netip.Addr{"rogue.example.net": {dead}, "mx.example.com": {local}},
 	}
 	e.TLSPolicy = policyFor(&carrier.TLSPolicy{Type: carrier.PolicySTS, Enforce: true, MX: []string{"mx.example.com"}})
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
@@ -130,23 +135,23 @@ func TestEnforcedPolicyLimitsHosts(t *testing.T) {
 }
 
 func TestPolicyLookupFails(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := engine(mx, &memQueue{})
 	cache := errors.New("policy cache unavailable")
 	e.TLSPolicy = func(context.Context, string) (*carrier.TLSPolicy, error) { return nil, cache }
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
-	if out.Status != carrier.StatusDeferred || !errors.Is(out.Err, cache) || mx.connections() != 0 || out.Signal.Class != carrier.ClassNone {
+	if out.Status != carrier.StatusDeferred || !errors.Is(out.Err, cache) || mx.Connections() != 0 || out.Signal.Class != carrier.ClassNone {
 		t.Errorf("outcome %+v, want deferred without a session or signal", out)
 	}
 }
 
 func TestEnforcedPolicyNeedsAVerifiedSession(t *testing.T) {
 	cfg, _ := certificate(t, "mx.example.com")
-	mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
 	e := engine(mx, &memQueue{})
-	e.Resolver = resolver{
-		mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}, "example.net": {{Host: "mx.example.com.", Pref: 10}}},
-		ip: map[string][]netip.Addr{"mx.example.com": {local}},
+	e.Resolver = carriertest.Resolver{
+		MX: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}, "example.net": {{Host: "mx.example.com.", Pref: 10}}},
+		IP: map[string][]netip.Addr{"mx.example.com": {local}},
 	}
 	e.TLSPolicy = func(_ context.Context, domain string) (*carrier.TLSPolicy, error) {
 		if domain == "example.net" {
@@ -160,7 +165,7 @@ func TestEnforcedPolicyNeedsAVerifiedSession(t *testing.T) {
 		t.Fatalf("second outcome %+v, want a reused session left out of TLS reports", second)
 	}
 	out := e.Deliver(t.Context(), items(1, "example.net")[0])
-	if out.Status != carrier.StatusDeferred || out.Sessions[0].Reused || mx.connections() != 2 {
-		t.Errorf("outcome %+v with %d connections, want a new, failed session instead of the unverified one", out, mx.connections())
+	if out.Status != carrier.StatusDeferred || out.Sessions[0].Reused || mx.Connections() != 2 {
+		t.Errorf("outcome %+v with %d connections, want a new, failed session instead of the unverified one", out, mx.Connections())
 	}
 }

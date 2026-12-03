@@ -70,6 +70,10 @@ type Dialer struct {
 	// "C" for what the client sent, "S" for what the server replied, and
 	// how long the step took. The message body is traced as its size.
 	Trace func(from, text string, took time.Duration)
+	// DialContext, when set, opens the connection in place of a TCP dial
+	// from LocalAddr, within DialTimeout; a simulation passes
+	// carriertest.MX.Dial to run without sockets.
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 // Session is one SMTP connection to a mail host. It carries one
@@ -99,8 +103,16 @@ func (d *Dialer) Dial(ctx context.Context, host string, addr netip.Addr) (*Sessi
 	if !validHELO(cfg.HELO) {
 		return nil, &Error{Stage: bounce.StageHELO, Reply: Reply{Remote: remote}, Temporary: true, Session: true, Err: fmt.Errorf("%w: HELO name %q", ErrAddress, cfg.HELO)}
 	}
-	nd := net.Dialer{Timeout: cfg.DialTimeout, LocalAddr: cfg.LocalAddr}
-	conn, err := nd.DialContext(ctx, "tcp", remote)
+	var conn net.Conn
+	var err error
+	if cfg.DialContext != nil {
+		dctx, cancel := context.WithTimeout(ctx, cfg.DialTimeout)
+		conn, err = cfg.DialContext(dctx, "tcp", remote)
+		cancel()
+	} else {
+		nd := net.Dialer{Timeout: cfg.DialTimeout, LocalAddr: cfg.LocalAddr}
+		conn, err = nd.DialContext(ctx, "tcp", remote)
+	}
 	if err != nil {
 		return nil, &Error{Stage: bounce.StageConnect, Reply: Reply{Remote: remote}, Temporary: true, Session: true, Err: err}
 	}

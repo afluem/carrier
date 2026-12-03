@@ -2,8 +2,11 @@ package carrier_test
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"github.com/afluem/bounce"
 
 	"github.com/afluem/carrier"
+	"github.com/afluem/carrier/carriertest"
 )
 
 const raw = "From: a@example.org\r\nTo: b@example.com\r\nSubject: hi\r\n\r\nhello\r\n.leading dot\r\n"
@@ -20,13 +24,18 @@ func message() carrier.Message {
 	return carrier.Message{From: "bounce@example.org", To: []string{"b@example.com"}, Raw: []byte(raw)}
 }
 
-func dialer(mx *fakeMX) *carrier.Dialer {
-	return &carrier.Dialer{HELO: "o1.example.org", Port: mx.port(), CommandTimeout: 2 * time.Second, DataTimeout: 2 * time.Second}
+func certificate(t *testing.T, host string) (*tls.Config, *x509.CertPool) {
+	t.Helper()
+	return carriertest.Certificate(t, host, time.Now().Add(time.Hour))
 }
 
-func dial(t *testing.T, d *carrier.Dialer, mx *fakeMX) *carrier.Session {
+func dialer(mx *carriertest.MX) *carrier.Dialer {
+	return &carrier.Dialer{HELO: "o1.example.org", Port: mx.Port(), CommandTimeout: 2 * time.Second, DataTimeout: 2 * time.Second}
+}
+
+func dial(t *testing.T, d *carrier.Dialer, mx *carriertest.MX) *carrier.Session {
 	t.Helper()
-	s, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+	s, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -45,7 +54,7 @@ func asError(t *testing.T, err error) *carrier.Error {
 
 func TestSendOverVerifiedTLS(t *testing.T) {
 	cfg, roots := certificate(t, "mx.example.com")
-	mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
 	d := dialer(mx)
 	d.RootCAs = roots
 	var trace []string
@@ -63,11 +72,11 @@ func TestSendOverVerifiedTLS(t *testing.T) {
 	if res.Reply != want || len(res.Refused) != 0 {
 		t.Errorf("Send = %+v, want reply %+v", res, want)
 	}
-	if got := mx.delivered(); len(got) != 1 || got[0] != strings.ReplaceAll(raw, "\r\n", "\n") {
+	if got := mx.Messages(); len(got) != 1 || got[0] != strings.ReplaceAll(raw, "\r\n", "\n") {
 		t.Errorf("server got %q", got)
 	}
-	if !slices.Contains(mx.got(), "MAIL FROM:<bounce@example.org>") || !slices.Contains(mx.got(), "EHLO o1.example.org") {
-		t.Errorf("commands %q", mx.got())
+	if !slices.Contains(mx.Lines(), "MAIL FROM:<bounce@example.org>") || !slices.Contains(mx.Lines(), "EHLO o1.example.org") {
+		t.Errorf("commands %q", mx.Lines())
 	}
 	if s.Sent() != 1 {
 		t.Errorf("Sent = %d, want 1", s.Sent())
@@ -79,7 +88,7 @@ func TestSendOverVerifiedTLS(t *testing.T) {
 }
 
 func TestSessionCarriesMessages(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	s := dial(t, dialer(mx), mx)
 	for i := range 3 {
 		res, err := s.Send(t.Context(), message())
@@ -90,14 +99,14 @@ func TestSessionCarriesMessages(t *testing.T) {
 			t.Errorf("Send %d queue ID %q, want %q", i, res.Reply.QueueID, want)
 		}
 	}
-	if mx.connections() != 1 || s.Sent() != 3 {
-		t.Errorf("connections %d, sent %d; want 1 and 3", mx.connections(), s.Sent())
+	if mx.Connections() != 1 || s.Sent() != 3 {
+		t.Errorf("connections %d, sent %d; want 1 and 3", mx.Connections(), s.Sent())
 	}
 }
 
 func TestRefusedRecipient(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if line == "RCPT TO:<gone@example.com>" {
 				return "550 5.1.1 <gone@example.com>: Recipient address rejected"
 			}
@@ -118,14 +127,14 @@ func TestRefusedRecipient(t *testing.T) {
 	if e.Temporary || e.Session || e.Stage != bounce.StageRCPT || e.Result.Category != bounce.CategoryRecipientUnknown || e.Reply.Enhanced != "5.1.1" {
 		t.Errorf("refusal %+v, want a permanent recipient_unknown at RCPT", e)
 	}
-	if res.Reply.Code != 250 || len(mx.delivered()) != 1 {
-		t.Errorf("reply %+v, delivered %d; want the message to the other recipient", res.Reply, len(mx.delivered()))
+	if res.Reply.Code != 250 || len(mx.Messages()) != 1 {
+		t.Errorf("reply %+v, delivered %d; want the message to the other recipient", res.Reply, len(mx.Messages()))
 	}
 }
 
 func TestEveryRecipientRefused(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") && !strings.Contains(line, "ok@") {
 				return "452 4.2.2 Mailbox full"
 			}
@@ -138,7 +147,7 @@ func TestEveryRecipientRefused(t *testing.T) {
 	if !e.Temporary || e.Session || e.Stage != bounce.StageRCPT || e.Reply.Code != 452 {
 		t.Errorf("error %+v, want a temporary RCPT failure with the reply", e)
 	}
-	if slices.Contains(mx.got(), "DATA") {
+	if slices.Contains(mx.Lines(), "DATA") {
 		t.Error("DATA was sent with no recipient accepted")
 	}
 	if err := s.Reset(t.Context()); err != nil {
@@ -161,8 +170,8 @@ func TestMessageRefused(t *testing.T) {
 		{"554 5.7.1 Message rejected as spam", false, bounce.CategoryPolicy},
 	} {
 		t.Run(tc.reply[:3], func(t *testing.T) {
-			mx := newFakeMX(t, func(m *fakeMX) {
-				m.reply = func(line string) string {
+			mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+				m.Reply = func(line string) string {
 					if line == "." {
 						return tc.reply
 					}
@@ -183,8 +192,8 @@ func TestMessageRefused(t *testing.T) {
 }
 
 func TestGreetingRefused(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) { m.greeting = "421 4.7.28 Try again later, too many connections" })
-	_, err := dialer(mx).Dial(t.Context(), "mx.example.com", mx.addr())
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.Greeting = "421 4.7.28 Try again later, too many connections" })
+	_, err := dialer(mx).Dial(t.Context(), "mx.example.com", mx.Addr())
 	e := asError(t, err)
 	if !e.Temporary || !e.Session || e.Stage != bounce.StageConnect || e.Result.Category != bounce.CategoryRateLimited {
 		t.Errorf("error %+v, want a temporary session failure classified rate_limited", e)
@@ -193,19 +202,19 @@ func TestGreetingRefused(t *testing.T) {
 
 func TestStartTLS(t *testing.T) {
 	t.Run("required and not offered", func(t *testing.T) {
-		mx := newFakeMX(t)
+		mx := carriertest.NewMX(t)
 		d := dialer(mx)
 		d.TLS = carrier.TLSRequired
-		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
 		if e := asError(t, err); !errors.Is(err, carrier.ErrNoStartTLS) || !e.Session || !e.Temporary {
 			t.Errorf("error %v, want ErrNoStartTLS on the session", err)
 		}
-		if slices.Contains(mx.got(), "MAIL FROM:<bounce@example.org>") {
+		if slices.Contains(mx.Lines(), "MAIL FROM:<bounce@example.org>") {
 			t.Error("the session went on in clear text")
 		}
 	})
 	t.Run("opportunistic and not offered", func(t *testing.T) {
-		mx := newFakeMX(t)
+		mx := carriertest.NewMX(t)
 		s := dial(t, dialer(mx), mx)
 		if s.TLS() != nil || s.OfferedStartTLS() {
 			t.Errorf("TLS %v, offered %v; want clear text", s.TLS(), s.OfferedStartTLS())
@@ -213,11 +222,11 @@ func TestStartTLS(t *testing.T) {
 	})
 	t.Run("required with an untrusted certificate", func(t *testing.T) {
 		cfg, _ := certificate(t, "mx.example.com")
-		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
 		d := dialer(mx)
 		d.TLS = carrier.TLSRequired
 		d.RootCAs = x509.NewCertPool()
-		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
 		var unknown x509.UnknownAuthorityError
 		if !errors.Is(err, carrier.ErrTLSHandshake) || !errors.As(err, &unknown) {
 			t.Errorf("error %v, want ErrTLSHandshake wrapping x509.UnknownAuthorityError", err)
@@ -225,10 +234,10 @@ func TestStartTLS(t *testing.T) {
 	})
 	t.Run("required with another host's certificate", func(t *testing.T) {
 		cfg, roots := certificate(t, "other.example.net")
-		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
 		d := dialer(mx)
 		d.TLS, d.RootCAs = carrier.TLSRequired, roots
-		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
 		var host x509.HostnameError
 		if !errors.Is(err, carrier.ErrTLSHandshake) || !errors.As(err, &host) {
 			t.Errorf("error %v, want ErrTLSHandshake wrapping x509.HostnameError", err)
@@ -236,7 +245,7 @@ func TestStartTLS(t *testing.T) {
 	})
 	t.Run("opportunistic with an untrusted certificate", func(t *testing.T) {
 		cfg, _ := certificate(t, "mx.example.com")
-		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
 		d := dialer(mx)
 		d.RootCAs = x509.NewCertPool()
 		s := dial(t, d, mx)
@@ -249,19 +258,19 @@ func TestStartTLS(t *testing.T) {
 	})
 	t.Run("off", func(t *testing.T) {
 		cfg, _ := certificate(t, "mx.example.com")
-		mx := newFakeMX(t, func(m *fakeMX) { m.tls = cfg })
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
 		d := dialer(mx)
 		d.TLS = carrier.TLSOff
 		s := dial(t, d, mx)
-		if s.TLS() != nil || slices.Contains(mx.got(), "STARTTLS") {
+		if s.TLS() != nil || slices.Contains(mx.Lines(), "STARTTLS") {
 			t.Error("TLSOff started TLS")
 		}
 	})
 }
 
 func TestHELOFallback(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "EHLO") {
 				return "502 5.5.2 Error: command not recognized"
 			}
@@ -269,8 +278,8 @@ func TestHELOFallback(t *testing.T) {
 		}
 	})
 	s := dial(t, dialer(mx), mx)
-	if !slices.Contains(mx.got(), "HELO o1.example.org") {
-		t.Errorf("commands %q, want HELO after a refused EHLO", mx.got())
+	if !slices.Contains(mx.Lines(), "HELO o1.example.org") {
+		t.Errorf("commands %q, want HELO after a refused EHLO", mx.Lines())
 	}
 	if _, ok := s.Extension("8BITMIME"); ok {
 		t.Error("a HELO session has extensions")
@@ -282,43 +291,43 @@ func TestHELOFallback(t *testing.T) {
 
 func TestMailParameters(t *testing.T) {
 	t.Run("size and 8bit", func(t *testing.T) {
-		mx := newFakeMX(t, func(m *fakeMX) { m.ext = append(m.ext, "SIZE 1000") })
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.Extensions = append(m.Extensions, "SIZE 1000") })
 		s := dial(t, dialer(mx), mx)
 		m := message()
 		m.Raw = []byte("Subject: caf\xc3\xa9\r\n\r\nol\xc3\xa1\r\n")
 		if _, err := s.Send(t.Context(), m); err != nil {
 			t.Fatal(err)
 		}
-		if want := "MAIL FROM:<bounce@example.org> SIZE=24 BODY=8BITMIME"; !slices.Contains(mx.got(), want) {
-			t.Errorf("commands %q, want %q", mx.got(), want)
+		if want := "MAIL FROM:<bounce@example.org> SIZE=24 BODY=8BITMIME"; !slices.Contains(mx.Lines(), want) {
+			t.Errorf("commands %q, want %q", mx.Lines(), want)
 		}
 	})
 	t.Run("too large", func(t *testing.T) {
-		mx := newFakeMX(t, func(m *fakeMX) { m.ext = append(m.ext, "SIZE 10") })
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.Extensions = append(m.Extensions, "SIZE 10") })
 		s := dial(t, dialer(mx), mx)
 		_, err := s.Send(t.Context(), message())
 		e := asError(t, err)
 		if !errors.Is(err, carrier.ErrTooLarge) || e.Temporary || e.Result.Category != bounce.CategoryMessageTooLarge {
 			t.Errorf("error %+v, want a permanent message_too_large", e)
 		}
-		if slices.ContainsFunc(mx.got(), func(l string) bool { return strings.HasPrefix(l, "MAIL") }) {
+		if slices.ContainsFunc(mx.Lines(), func(l string) bool { return strings.HasPrefix(l, "MAIL") }) {
 			t.Error("MAIL was sent for a message over SIZE")
 		}
 	})
 	t.Run("smtputf8 offered", func(t *testing.T) {
-		mx := newFakeMX(t, func(m *fakeMX) { m.ext = append(m.ext, "SMTPUTF8") })
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.Extensions = append(m.Extensions, "SMTPUTF8") })
 		s := dial(t, dialer(mx), mx)
 		m := message()
 		m.To = []string{"josé@example.com"}
 		if _, err := s.Send(t.Context(), m); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(mx.got(), "MAIL FROM:<bounce@example.org> SMTPUTF8") {
-			t.Errorf("commands %q, want SMTPUTF8 on MAIL", mx.got())
+		if !slices.Contains(mx.Lines(), "MAIL FROM:<bounce@example.org> SMTPUTF8") {
+			t.Errorf("commands %q, want SMTPUTF8 on MAIL", mx.Lines())
 		}
 	})
 	t.Run("smtputf8 not offered", func(t *testing.T) {
-		mx := newFakeMX(t)
+		mx := carriertest.NewMX(t)
 		s := dial(t, dialer(mx), mx)
 		m := message()
 		m.To = []string{"josé@example.com"}
@@ -328,7 +337,7 @@ func TestMailParameters(t *testing.T) {
 		}
 	})
 	t.Run("invalid address", func(t *testing.T) {
-		mx := newFakeMX(t)
+		mx := carriertest.NewMX(t)
 		s := dial(t, dialer(mx), mx)
 		for _, to := range []string{"a@example.com>\r\nRCPT TO:<b@example.com", "a b@example.com", ""} {
 			m := message()
@@ -340,24 +349,24 @@ func TestMailParameters(t *testing.T) {
 				t.Errorf("To %q: error %v, want ErrAddress", to, err)
 			}
 		}
-		if slices.ContainsFunc(mx.got(), func(l string) bool { return strings.HasPrefix(l, "MAIL") }) {
+		if slices.ContainsFunc(mx.Lines(), func(l string) bool { return strings.HasPrefix(l, "MAIL") }) {
 			t.Error("MAIL was sent for an invalid address")
 		}
 	})
 	t.Run("null reverse path", func(t *testing.T) {
-		mx := newFakeMX(t)
+		mx := carriertest.NewMX(t)
 		s := dial(t, dialer(mx), mx)
 		m := message()
 		m.From = ""
-		if _, err := s.Send(t.Context(), m); err != nil || !slices.Contains(mx.got(), "MAIL FROM:<>") {
-			t.Errorf("Send: %v, commands %q", err, mx.got())
+		if _, err := s.Send(t.Context(), m); err != nil || !slices.Contains(mx.Lines(), "MAIL FROM:<>") {
+			t.Errorf("Send: %v, commands %q", err, mx.Lines())
 		}
 	})
 }
 
 func TestBrokenSession(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "hang"
 			}
@@ -385,18 +394,18 @@ func TestBrokenSession(t *testing.T) {
 }
 
 func TestConnectRefused(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	d := dialer(mx)
-	_ = mx.ln.Close()
-	_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+	_ = mx.Close()
+	_, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
 	if e := asError(t, err); !e.Temporary || !e.Session || e.Stage != bounce.StageConnect {
 		t.Errorf("error %+v, want a temporary session failure at connect", e)
 	}
 }
 
 func TestCloseSendsQuit(t *testing.T) {
-	mx := newFakeMX(t)
-	s, err := dialer(mx).Dial(t.Context(), "mx.example.com", mx.addr())
+	mx := carriertest.NewMX(t)
+	s, err := dialer(mx).Dial(t.Context(), "mx.example.com", mx.Addr())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,17 +413,17 @@ func TestCloseSendsQuit(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(time.Second)
-	for !slices.Contains(mx.got(), "QUIT") && time.Now().Before(deadline) {
+	for !slices.Contains(mx.Lines(), "QUIT") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !slices.Contains(mx.got(), "QUIT") || s.Usable() {
-		t.Errorf("commands %q, usable %v; want QUIT and an unusable session", mx.got(), s.Usable())
+	if !slices.Contains(mx.Lines(), "QUIT") || s.Usable() {
+		t.Errorf("commands %q, usable %v; want QUIT and an unusable session", mx.Lines(), s.Usable())
 	}
 }
 
 func TestAnUnconfirmedSendBreaksTheSession(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if line == "." {
 				return "close"
 			}
@@ -435,42 +444,65 @@ func TestAnUnconfirmedSendBreaksTheSession(t *testing.T) {
 }
 
 func TestDialRefusesAnInvalidHELO(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	for _, name := range []string{"o1.example.org\r\nNOOP injected", "o1.example.org\nRSET", "o1 example.org", "o1.exampl\x00e.org", "o1.exámple.org", "o1.example.org\x7f"} {
 		d := dialer(mx)
 		d.HELO = name
-		_, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		_, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
 		var ce *carrier.Error
 		if !errors.As(err, &ce) || !errors.Is(err, carrier.ErrAddress) || ce.Stage != bounce.StageHELO || !ce.Temporary || !ce.Session {
 			t.Errorf("Dial with HELO %q: %v, want a temporary session error wrapping ErrAddress", name, err)
 		}
 	}
-	if n := mx.connections(); n != 0 {
+	if n := mx.Connections(); n != 0 {
 		t.Errorf("%d connections, want none for an invalid HELO", n)
 	}
 	for _, name := range []string{"o1.example.org", "[192.0.2.1]", "[IPv6:2001:db8::1]"} {
 		d := dialer(mx)
 		d.HELO = name
-		s, err := d.Dial(t.Context(), "mx.example.com", mx.addr())
+		s, err := d.Dial(t.Context(), "mx.example.com", mx.Addr())
 		if err != nil {
 			t.Errorf("Dial with HELO %q: %v", name, err)
 			continue
 		}
 		_ = s.Close()
 	}
-	if got := mx.got(); !slices.Contains(got, "EHLO [IPv6:2001:db8::1]") {
+	if got := mx.Lines(); !slices.Contains(got, "EHLO [IPv6:2001:db8::1]") {
 		t.Errorf("lines %q, want the address literal in EHLO", got)
 	}
 }
 
 func TestAnEngineWithAnInvalidHELODefers(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := engine(mx, &memQueue{})
 	e.Route = func(context.Context, carrier.Item) (carrier.Source, error) {
 		return carrier.Source{HELO: "o1.example.org\r\nNOOP injected"}, nil
 	}
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
-	if out.Status != carrier.StatusDeferred || !errors.Is(out.Err, carrier.ErrAddress) || mx.connections() != 0 {
-		t.Fatalf("outcome %s %v, %d connections; want deferred on ErrAddress before any connection", out.Status, out.Err, mx.connections())
+	if out.Status != carrier.StatusDeferred || !errors.Is(out.Err, carrier.ErrAddress) || mx.Connections() != 0 {
+		t.Fatalf("outcome %s %v, %d connections; want deferred on ErrAddress before any connection", out.Status, out.Err, mx.Connections())
+	}
+}
+
+func TestDialContextReplacesTheTCPDial(t *testing.T) {
+	mx := carriertest.NewMX(t)
+	var bounded bool
+	d := &carrier.Dialer{HELO: "o1.example.org", DialTimeout: time.Second, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		dl, ok := ctx.Deadline()
+		bounded = ok && time.Until(dl) <= time.Second && network == "tcp" && address == "192.0.2.25:25"
+		return mx.Dial(ctx, network, address)
+	}}
+	s, err := d.Dial(t.Context(), "mx.example.com", netip.MustParseAddr("192.0.2.25"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !bounded || s.Remote() != "192.0.2.25:25" {
+		t.Errorf("bounded %v, remote %s; want the hook called within DialTimeout for the address", bounded, s.Remote())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := mx.Dial(ctx, "tcp", "192.0.2.25:25"); err == nil {
+		t.Error("MX.Dial with an ended context succeeded")
 	}
 }

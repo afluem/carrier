@@ -16,12 +16,13 @@ import (
 	"time"
 
 	"github.com/afluem/carrier"
+	"github.com/afluem/carrier/carriertest"
 )
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 func TestRateDefersPastTheWait(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
 	e := engine(mx, &memQueue{})
 	e.Now = clk.Now
@@ -40,7 +41,7 @@ func TestRateDefersPastTheWait(t *testing.T) {
 }
 
 func TestRateWaitsWithinTheWait(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := engine(mx, &memQueue{})
 	e.Rate = func(netip.Addr, string) float64 { return 20 }
 	start := time.Now()
@@ -57,8 +58,8 @@ func TestRateWaitsWithinTheWait(t *testing.T) {
 func TestThrottleCutsRateAndRamps(t *testing.T) {
 	var mu sync.Mutex
 	throttle := true
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			mu.Lock()
 			defer mu.Unlock()
 			if throttle && strings.HasPrefix(line, "RCPT") {
@@ -69,15 +70,15 @@ func TestThrottleCutsRateAndRamps(t *testing.T) {
 		}
 	})
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Rate = func(netip.Addr, string) float64 { return 10 }
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	if p := path(t, e); p.State != carrier.StatePaused || !near(p.Rate, 5) || !near(p.RateCeiling, 10) {
 		t.Fatalf("path %+v, want paused at half the rate", p)
 	}
-	last := rec.all()[len(rec.all())-1]
+	last := rec.All()[len(rec.All())-1]
 	if !near(last.Rate, 10) || !near(last.NewRate, 5) || last.Signal.Rule != "gmail-rate" {
 		t.Errorf("transition %+v, want the rate cut from 10 to 5 by gmail-rate", last)
 	}
@@ -94,8 +95,8 @@ func TestThrottleCutsRateAndRamps(t *testing.T) {
 }
 
 func TestRateFloor(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "421 4.7.28 unusual rate"
 			}
@@ -111,7 +112,7 @@ func TestRateFloor(t *testing.T) {
 }
 
 func TestOverrideRefused(t *testing.T) {
-	e := engine(newFakeMX(t), &memQueue{})
+	e := engine(carriertest.NewMX(t), &memQueue{})
 	now := time.Now()
 	for _, o := range []carrier.Override{
 		{Pause: true, Until: now.Add(time.Hour)},
@@ -145,18 +146,18 @@ func TestOverrideRefused(t *testing.T) {
 }
 
 func TestOverridePausesUntilCancelled(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints spike", Actor: "agent:triage", Until: clk.Now().Add(time.Hour)})
 	if err != nil || o.ID == "" {
 		t.Fatalf("Override = %+v, %v", o, err)
 	}
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
-	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(o.Until) || len(mx.delivered()) != 1 {
+	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(o.Until) || len(mx.Messages()) != 1 {
 		t.Fatalf("outcome %+v, want ErrPaused until the override ends without a connection", out)
 	}
 	if got := e.Overrides(); len(got) != 1 || got[0].ID != o.ID {
@@ -168,7 +169,7 @@ func TestOverridePausesUntilCancelled(t *testing.T) {
 	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
 		t.Errorf("outcome after cancel: %+v", out)
 	}
-	tr := rec.all()
+	tr := rec.All()
 	if len(tr) < 2 || tr[0].To != carrier.StatePaused || tr[0].Actor != "agent:triage" || tr[0].Override != o.ID || tr[0].Cause != carrier.CauseOverrideSet || tr[0].Reason != "complaints spike" ||
 		tr[1].From != carrier.StatePaused || tr[1].Override != o.ID || tr[1].Cause != carrier.CauseOverrideCancelled || tr[1].Actor != "operator" || tr[1].Reason != "resolved" {
 		t.Errorf("transitions %+v, want the pause and its cancel by the agent's override", tr)
@@ -176,11 +177,11 @@ func TestOverridePausesUntilCancelled(t *testing.T) {
 }
 
 func TestOverrideCapsAndExpires(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Rate = func(netip.Addr, string) float64 { return 50 }
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 1, Rate: 2, Reason: "warm-up", Actor: "operator", Until: clk.Now().Add(time.Hour)})
@@ -202,7 +203,7 @@ func TestOverrideCapsAndExpires(t *testing.T) {
 	if p := path(t, e); p.Limit != carrier.InitialConnections || !near(p.Rate, 50) || len(p.Overrides) != 0 || len(e.Overrides()) != 0 {
 		t.Errorf("path %+v after the overrides ended, want the controller's limits", p)
 	}
-	tr := rec.all()
+	tr := rec.All()
 	var got []string
 	for _, x := range tr {
 		got = append(got, fmt.Sprintf("%s %s %s %d->%d", x.Cause, x.Override, x.Actor, x.Limit, x.NewLimit))
@@ -219,7 +220,7 @@ func TestOverrideCapsAndExpires(t *testing.T) {
 }
 
 func TestRateBurst(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := engine(mx, &memQueue{})
 	e.Rate = func(netip.Addr, string) float64 { return 20 }
 	start := time.Now()
@@ -232,7 +233,7 @@ func TestRateBurst(t *testing.T) {
 }
 
 func TestRateCeilingLowered(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	var mu sync.Mutex
 	ceiling := 10.0
 	e := engine(mx, &memQueue{})
@@ -247,7 +248,7 @@ func TestRateCeilingLowered(t *testing.T) {
 }
 
 func TestRateOverrideOnlyIsRamping(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := engine(mx, &memQueue{})
 	e.Rate = func(netip.Addr, string) float64 { return 50 }
 	e.Deliver(t.Context(), items(1, "example.com")[0])
@@ -261,8 +262,8 @@ func TestRateOverrideOnlyIsRamping(t *testing.T) {
 
 func TestForceSkipsASignalPauseAndRate(t *testing.T) {
 	var throttled atomic.Bool
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") && throttled.CompareAndSwap(false, true) {
 				return "421 4.7.28 unusual rate"
 			}
@@ -295,7 +296,7 @@ func TestForceSkipsASignalPauseAndRate(t *testing.T) {
 }
 
 func TestForceObeysAnOverride(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
 	e := engine(mx, &memQueue{})
 	e.Now = clk.Now
@@ -306,8 +307,8 @@ func TestForceObeysAnOverride(t *testing.T) {
 	it := items(1, "example.com")[0]
 	it.Force = true
 	out := e.Deliver(t.Context(), it)
-	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(pause.Until) || mx.connections() != 0 {
-		t.Fatalf("forced item under an override pause: %+v, %d connections; want ErrPaused until %s and none", out, mx.connections(), pause.Until)
+	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(pause.Until) || mx.Connections() != 0 {
+		t.Fatalf("forced item under an override pause: %+v, %d connections; want ErrPaused until %s and none", out, mx.Connections(), pause.Until)
 	}
 	if err := e.CancelOverride(pause.ID, "operator", "resolved"); err != nil {
 		t.Fatal(err)
@@ -325,7 +326,7 @@ func TestForceObeysAnOverride(t *testing.T) {
 }
 
 func TestForceObeysAPauseThatStartsBeforeTheSession(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
 	e := engine(mx, &memQueue{})
 	e.Now = clk.Now
@@ -338,13 +339,13 @@ func TestForceObeysAPauseThatStartsBeforeTheSession(t *testing.T) {
 	it := items(1, "example.com")[0]
 	it.Force = true
 	out := e.Deliver(t.Context(), it)
-	if !errors.Is(out.Err, carrier.ErrPaused) || mx.connections() != 0 {
-		t.Fatalf("forced item paused after admission: %+v, %d connections; want ErrPaused until %s and none", out, mx.connections(), pause.Until)
+	if !errors.Is(out.Err, carrier.ErrPaused) || mx.Connections() != 0 {
+		t.Fatalf("forced item paused after admission: %+v, %d connections; want ErrPaused until %s and none", out, mx.Connections(), pause.Until)
 	}
 }
 
 func TestATinyRateCeilingWaitsAtTheFloor(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
 	e := engine(mx, &memQueue{})
 	e.Now = clk.Now
@@ -359,7 +360,7 @@ func TestATinyRateCeilingWaitsAtTheFloor(t *testing.T) {
 }
 
 func TestOverrideRefusesAnUnknownProvider(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
 	e := engine(mx, &memQueue{})
 	e.Now = clk.Now
@@ -399,14 +400,14 @@ func TestAnOverrideHoldsEveryPathItNames(t *testing.T) {
 			a: {"example.com": true, "example.org": true}, b: {"example.com": true, "example.org": true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mx := newFakeMX(t)
+			mx := carriertest.NewMX(t)
 			clk := newClock()
-			var rec transitions
+			var rec carriertest.Recorder
 			e := engine(mx, &memQueue{})
-			e.Now, e.OnTransition = clk.Now, rec.add
-			e.Resolver = resolver{
-				mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}, "example.org": {{Host: "mx.example.org.", Pref: 10}}},
-				ip: map[string][]netip.Addr{"mx.example.com": {local}, "mx.example.org": {local}},
+			e.Now, e.OnTransition = clk.Now, rec.Add
+			e.Resolver = carriertest.Resolver{
+				MX: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}, "example.org": {{Host: "mx.example.org.", Pref: 10}}},
+				IP: map[string][]netip.Addr{"mx.example.com": {local}, "mx.example.org": {local}},
 			}
 			from := a
 			e.Route = func(context.Context, carrier.Item) (carrier.Source, error) { return carrier.Source{Addr: from}, nil }
@@ -417,7 +418,7 @@ func TestAnOverrideHoldsEveryPathItNames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tr := rec.all(); tc.paused[a]["example.com"] != (len(tr) == 1 && tr[0].To == carrier.StatePaused && tr[0].Override == o.ID && tr[0].Actor == "operator") {
+			if tr := rec.All(); tc.paused[a]["example.com"] != (len(tr) == 1 && tr[0].To == carrier.StatePaused && tr[0].Override == o.ID && tr[0].Actor == "operator") {
 				t.Errorf("transitions %+v on the path in use", tr)
 			}
 			for _, src := range []netip.Addr{a, b} {
@@ -442,11 +443,11 @@ func TestAnOverrideHoldsEveryPathItNames(t *testing.T) {
 }
 
 func TestARetriedOverrideIsOne(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	var ids []string
 	for round := range 30 {
@@ -471,7 +472,7 @@ func TestARetriedOverrideIsOne(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if tr := rec.all(); len(tr) != 60 {
+	if tr := rec.All(); len(tr) != 60 {
 		t.Errorf("%d transitions, want a pause and its cancel per round", len(tr))
 	}
 	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
@@ -481,11 +482,11 @@ func TestARetriedOverrideIsOne(t *testing.T) {
 
 func TestAnOverrideWithAKeyInForceChangesIt(t *testing.T) {
 	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	for _, src := range []netip.Addr{a, b} {
 		e.Route = func(context.Context, carrier.Item) (carrier.Source, error) { return carrier.Source{Addr: src}, nil }
 		e.Deliver(t.Context(), items(1, "example.com")[0])
@@ -505,18 +506,18 @@ func TestAnOverrideWithAKeyInForceChangesIt(t *testing.T) {
 	if ps[0].Limit != carrier.InitialConnections || ps[1].Limit != 2 {
 		t.Errorf("limits %d and %d, want the first path released and the second held at 2", ps[0].Limit, ps[1].Limit)
 	}
-	tr := rec.all()
+	tr := rec.All()
 	if len(tr) != 3 || tr[0].Cause != carrier.CauseOverrideSet || tr[1].Cause != carrier.CauseOverrideChanged || tr[1].Source != a || tr[1].NewLimit != carrier.InitialConnections || tr[2].Source != b || tr[2].NewLimit != 2 || tr[2].Actor != "operator" || tr[2].Override != first.ID {
 		t.Errorf("transitions %+v, want the hold of a, then its release and the hold of b by the operator", tr)
 	}
 }
 
 func TestSetOverridesReconciles(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	until := clk.Now().Add(time.Hour)
 	unkeyed, err := e.Override(carrier.Override{Provider: "google", Pause: true, Actor: "operator", Reason: "x", Until: until})
@@ -545,7 +546,7 @@ func TestSetOverridesReconciles(t *testing.T) {
 		t.Fatalf("overrides %+v after refused lists, want %+v", got, before)
 	}
 
-	n := len(rec.all())
+	n := len(rec.All())
 	again, err := e.SetOverrides("operator", []carrier.Override{
 		{Key: "cap", Provider: "mx.example.com", Connections: 2, Actor: "operator", Reason: "x", Until: until},
 		{Key: "new", Provider: "outlook", Rate: 1, Actor: "operator", Reason: "x", Until: until},
@@ -564,7 +565,7 @@ func TestSetOverridesReconciles(t *testing.T) {
 	if p := path(t, e); p.Limit != 2 {
 		t.Errorf("limit %d, want the changed cap", p.Limit)
 	}
-	if tr := rec.all()[n:]; len(tr) != 1 || tr[0].NewLimit != 2 || tr[0].Override != set[0].ID {
+	if tr := rec.All()[n:]; len(tr) != 1 || tr[0].NewLimit != 2 || tr[0].Override != set[0].ID {
 		t.Errorf("transitions %+v, want one for the path in use", tr)
 	}
 	if _, err := e.SetOverrides("operator", nil); err != nil || len(e.Overrides()) != 1 {
@@ -574,7 +575,7 @@ func TestSetOverridesReconciles(t *testing.T) {
 
 func TestCancellingNeedsAnActorAndAReason(t *testing.T) {
 	clk := newClock()
-	e := engine(newFakeMX(t), &memQueue{})
+	e := engine(carriertest.NewMX(t), &memQueue{})
 	e.Now = clk.Now
 	o, err := e.Override(carrier.Override{Provider: "google", Pause: true, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)})
 	if err != nil {
@@ -594,11 +595,11 @@ func TestCancellingNeedsAnActorAndAReason(t *testing.T) {
 }
 
 func TestSetOverridesCancelsAsItsActor(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	if _, err := e.SetOverrides("sync", []carrier.Override{{Key: "k", Provider: "mx.example.com", Pause: true, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)}}); err != nil {
 		t.Fatal(err)
@@ -606,7 +607,7 @@ func TestSetOverridesCancelsAsItsActor(t *testing.T) {
 	if _, err := e.SetOverrides("sync", nil); err != nil {
 		t.Fatal(err)
 	}
-	tr := rec.all()
+	tr := rec.All()
 	if len(tr) != 2 || tr[0].Actor != "operator" || tr[1].Cause != carrier.CauseOverrideCancelled || tr[1].Actor != "sync" || tr[1].Reason == "" {
 		t.Errorf("transitions %+v, want the set by the operator and the cancel by the sync", tr)
 	}
@@ -614,8 +615,8 @@ func TestSetOverridesCancelsAsItsActor(t *testing.T) {
 
 func TestTransitionCauses(t *testing.T) {
 	throttled := false
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") && !throttled {
 				throttled = true
 				return "421 4.7.28 unusual rate"
@@ -624,38 +625,38 @@ func TestTransitionCauses(t *testing.T) {
 		}
 	})
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	clk.Add(10 * time.Minute)
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	var got []carrier.Cause
-	for _, x := range rec.all() {
+	for _, x := range rec.All() {
 		got = append(got, x.Cause)
 	}
 	want := []carrier.Cause{carrier.CauseSignal, carrier.CausePauseEnded, carrier.CauseRamp}
 	if !slices.Equal(got, want) {
 		t.Errorf("causes %q, want %q", got, want)
 	}
-	if tr := rec.all(); tr[0].Signal.Rule != "gmail-rate" || tr[0].Actor != "" {
+	if tr := rec.All(); tr[0].Signal.Rule != "gmail-rate" || tr[0].Actor != "" {
 		t.Errorf("signal transition %+v, want the rule and no actor", tr[0])
 	}
 }
 
 func TestAConnectionSignalIsACause(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	mx.greeting = "421 4.7.0 too many connections, try later"
+	mx.Greeting = "421 4.7.0 too many connections, try later"
 	e.Close()
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	tr := rec.all()
+	tr := rec.All()
 	if len(tr) != 1 || tr[0].Cause != carrier.CauseSignal || tr[0].NewLimit != tr[0].Limit-1 || tr[0].To == carrier.StatePaused {
 		t.Errorf("transitions %+v, want one fewer connection caused by the signal", tr)
 	}
@@ -674,7 +675,7 @@ func TestAKeyedRequestWithNewFieldsChangesTheOverride(t *testing.T) {
 		"provider":    func(o *carrier.Override) { o.Provider = "yahoo" },
 		"source":      func(o *carrier.Override) { o.Source = netip.MustParseAddr("192.0.2.1") },
 	} {
-		e := engine(newFakeMX(t), &memQueue{})
+		e := engine(carriertest.NewMX(t), &memQueue{})
 		e.Now = clk.Now
 		first, err := e.Override(base)
 		if err != nil {

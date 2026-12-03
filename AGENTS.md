@@ -72,15 +72,21 @@ Instructions for coding agents working on this repository.
   and `Harness` (`Expire` optional: its cases skip without it); `queuetest_test.go` runs it on an in-memory reference
   queue. A change to the contract in `Queue`'s doc changes the suite in
   the same commit.
-- `fakemx_test.go`: `fakeMX`, a scripted SMTP server on 127.0.0.1 whose
-  `reply` hook answers any command line (or `.` for the end of data) and
-  can `hang`, `drop` (close after each message) and `breakTLS`; it
-  counts connections and the peak open at once. `certificate` issues a
-  test CA and server certificate; `certificateUntil` sets its expiry. `engine_test.go` has `memQueue`; its
+- `carriertest/`: the public test harness, also what the package's own
+  tests run on: `MX`, a scripted SMTP server on 127.0.0.1 and in memory
+  through `MX.Dial` (for `Dialer.DialContext`), whose `Reply` hook
+  answers any command line (or `.` for the end of data) and can `hang`,
+  `close`, `reset`, `Drop` and `BreakTLS`, counting connections and the
+  peak open at once; `Resolver` from maps; `Clock` (`Add` fires its
+  `After` waiters, `Waiting` counts them); `Recorder`, an `OnTransition`;
+  `Certificate`, a test CA and server certificate. It is public API: a
+  change keeps compatibility like the root package.
+- Test helpers: `engine_test.go` has `memQueue` and `engine`; its
   `dead` address 127.0.0.2 has no listener (Linux refuses, macOS times
   out, so tests using it set a short `DialTimeout`). `shaping_test.go`
-  has `clock`, a settable `Clock` (`Add` fires its `After` waiters,
-  `waiting` counts them), and `transitions`, an `OnTransition` recorder.
+  has `newClock` and `path`; `session_test.go` has `dialer` and
+  `certificate`. `scenario_test.go` runs a throttle, pause and ramp on
+  `MX.Dial` and the fake clock, with no socket.
 - `release-please-config.json`, `.release-please-manifest.json` and
   `CHANGELOG.md` (written by the first release): the release state.
   `.github/workflows/release.yml` runs release-please on every push to
@@ -141,5 +147,5 @@ Instructions for coding agents working on this repository.
   belongs to the `Queue` or the caller. `Outcome.Signal` is how a
   domain-scope signal reaches it.
 - Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)
-  and talk only to `fakeMX` on 127.0.0.1.
+  and talk only to `carriertest.MX` (127.0.0.1 or `MX.Dial`).
 - Doc comments on exported identifiers; no other code comments.

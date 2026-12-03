@@ -17,6 +17,7 @@ import (
 	"github.com/afluem/bounce"
 
 	"github.com/afluem/carrier"
+	"github.com/afluem/carrier/carriertest"
 )
 
 func replyErr(stage bounce.Stage, code int, text string) *carrier.Error {
@@ -65,73 +66,8 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-type clock struct {
-	mu      sync.Mutex
-	now     time.Time
-	waiters []waiter
-}
-
-type waiter struct {
-	at time.Time
-	c  chan time.Time
-}
-
-func newClock() *clock { return &clock{now: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)} }
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-	kept := c.waiters[:0]
-	for _, w := range c.waiters {
-		if w.at.After(c.now) {
-			kept = append(kept, w)
-			continue
-		}
-		w.c <- c.now
-	}
-	c.waiters = kept
-}
-
-func (c *clock) After(d time.Duration) <-chan time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	ch := make(chan time.Time, 1)
-	if d <= 0 {
-		ch <- c.now
-		return ch
-	}
-	c.waiters = append(c.waiters, waiter{at: c.now.Add(d), c: ch})
-	return ch
-}
-
-func (c *clock) waiting() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.waiters)
-}
-
-type transitions struct {
-	mu   sync.Mutex
-	list []carrier.Transition
-}
-
-func (r *transitions) add(t carrier.Transition) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.list = append(r.list, t)
-}
-
-func (r *transitions) all() []carrier.Transition {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]carrier.Transition(nil), r.list...)
+func newClock() *carriertest.Clock {
+	return carriertest.NewClock(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC))
 }
 
 func path(t *testing.T, e *carrier.Engine) carrier.PathStatus {
@@ -146,8 +82,8 @@ func path(t *testing.T, e *carrier.Engine) carrier.PathStatus {
 func TestThrottlePausesAndRamps(t *testing.T) {
 	var throttled sync.Mutex
 	throttle := true
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			throttled.Lock()
 			defer throttled.Unlock()
 			if throttle && strings.HasPrefix(line, "RCPT") {
@@ -158,9 +94,9 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 		}
 	})
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Connections = func(netip.Addr, string) int { return 3 }
 
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
@@ -171,13 +107,13 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 		t.Errorf("path %+v, want paused at one connection by gmail-rate with no session kept open", p)
 	}
 
-	conns := mx.connections()
+	conns := mx.Connections()
 	clk.Add(9 * time.Minute)
 	working := e.Resolver
-	e.Resolver = resolver{mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}}, ipErr: errors.New("the pause must not look up addresses")}
+	e.Resolver = carriertest.Resolver{MX: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}}, IPErr: errors.New("the pause must not look up addresses")}
 	out = e.Deliver(t.Context(), items(1, "example.com")[0])
 	e.Resolver = working
-	if !errors.Is(out.Err, carrier.ErrPaused) || len(out.Sessions) != 0 || mx.connections() != conns {
+	if !errors.Is(out.Err, carrier.ErrPaused) || len(out.Sessions) != 0 || mx.Connections() != conns {
 		t.Errorf("outcome %+v during the pause, want ErrPaused without a session", out)
 	}
 
@@ -191,7 +127,7 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 		t.Errorf("path %+v, want normal at the ceiling after 1+2 clean deliveries", p)
 	}
 	var got []string
-	for _, tr := range rec.all() {
+	for _, tr := range rec.All() {
 		got = append(got, fmt.Sprintf("%s->%s %d->%d %s", tr.From, tr.To, tr.Limit, tr.NewLimit, tr.Signal.Rule))
 		if tr.Provider != "mx.example.com" {
 			t.Errorf("transition %+v names provider %q", tr, tr.Provider)
@@ -204,7 +140,7 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 }
 
 func TestPathStartsBelowCeilingAndRamps(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	e := engine(mx, &memQueue{})
 	e.Connections = func(netip.Addr, string) int { return 8 }
 	e.Deliver(t.Context(), items(1, "example.com")[0])
@@ -220,26 +156,26 @@ func TestPathStartsBelowCeilingAndRamps(t *testing.T) {
 }
 
 func TestConnectionSignalLowersLimit(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.greeting = "421 4.7.652 The mail server has exceeded the maximum number of connections."
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Greeting = "421 4.7.652 The mail server has exceeded the maximum number of connections."
 	})
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.OnTransition = rec.add
+	e.OnTransition = rec.Add
 	for range 6 {
 		e.Deliver(t.Context(), items(1, "example.com")[0])
 	}
 	if p := path(t, e); p.Limit != 1 || p.State != carrier.StateRamping || p.Last.Rule != "outlook-connections" {
 		t.Errorf("path %+v, want the limit down to one by outlook-connections", p)
 	}
-	if n := len(rec.all()); n != 4 {
+	if n := len(rec.All()); n != 4 {
 		t.Errorf("%d transitions, want 4 (5 to 1, then no change at 1)", n)
 	}
 }
 
 func TestDeferralWindow(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "451 4.3.0 Temporary lookup failure"
 			}
@@ -260,8 +196,8 @@ func TestDeferralWindow(t *testing.T) {
 }
 
 func TestDeferralWindowExpires(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "451 4.3.0 Temporary lookup failure"
 			}
@@ -282,8 +218,8 @@ func TestDeferralWindowExpires(t *testing.T) {
 }
 
 func TestRecipientSignalKeepsPath(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "450 4.2.1 The user you are trying to contact is receiving mail too quickly."
 			}
@@ -302,8 +238,8 @@ func TestRecipientSignalKeepsPath(t *testing.T) {
 func TestLimitClosesSessionsAbove(t *testing.T) {
 	var mu sync.Mutex
 	refuse := false
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			mu.Lock()
 			defer mu.Unlock()
 			if refuse && strings.HasPrefix(line, "RCPT") {
@@ -333,8 +269,8 @@ func TestLimitClosesSessionsAbove(t *testing.T) {
 }
 
 func TestPausedPathStopsWaiters(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "421 4.7.0 [TSS04] Messages from 192.0.2.10 temporarily deferred"
 			}
@@ -343,9 +279,9 @@ func TestPausedPathStopsWaiters(t *testing.T) {
 	})
 	e := engine(mx, &memQueue{})
 	e.Connections = func(netip.Addr, string) int { return 1 }
-	e.Resolver = resolver{
-		mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 20}}},
-		ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}},
+	e.Resolver = carriertest.Resolver{
+		MX: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 20}}},
+		IP: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}},
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
@@ -360,14 +296,14 @@ func TestPausedPathStopsWaiters(t *testing.T) {
 			t.Errorf("item %d: %+v, want a deferral until the pause ends", i, out)
 		}
 	}
-	if mx.count("RCPT") != 1 {
-		t.Errorf("RCPT sent %d times, want 1: the pause stops the waiting items and the next host", mx.count("RCPT"))
+	if mx.Count("RCPT") != 1 {
+		t.Errorf("RCPT sent %d times, want 1: the pause stops the waiting items and the next host", mx.Count("RCPT"))
 	}
 }
 
 func TestPauseClosesOpenSession(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "451 4.7.28 unusual rate from your IP address"
 			}
@@ -376,14 +312,14 @@ func TestPauseClosesOpenSession(t *testing.T) {
 	})
 	e := engine(mx, &memQueue{})
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 || mx.count("QUIT") != 1 {
-		t.Errorf("path %+v, QUIT %d; want the session closed when the path pauses", p, mx.count("QUIT"))
+	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 || mx.Count("QUIT") != 1 {
+		t.Errorf("path %+v, QUIT %d; want the session closed when the path pauses", p, mx.Count("QUIT"))
 	}
 }
 
 func TestOutcomeSignal(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "451 4.7.28 unusual rate of mail sent by your DKIM domain"
 			}
@@ -403,8 +339,8 @@ func TestOutcomeSignal(t *testing.T) {
 
 func TestPathStatusSeparatesPauses(t *testing.T) {
 	throttled := false
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") && !throttled {
 				throttled = true
 				return "421 4.7.28 unusual rate"
@@ -446,7 +382,7 @@ func TestPathStatusSeparatesPauses(t *testing.T) {
 
 func TestPathStatusSaysWhatBinds(t *testing.T) {
 	clk := newClock()
-	e := engine(newFakeMX(t), &memQueue{})
+	e := engine(carriertest.NewMX(t), &memQueue{})
 	e.Now = clk.Now
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	if p := path(t, e); p.LimitBy != carrier.BoundCeiling || p.CleanToRaise != 0 || p.RateBy != carrier.BoundNone || !p.NextRateStep.IsZero() {
@@ -474,8 +410,8 @@ func TestPathStatusSaysWhatBinds(t *testing.T) {
 }
 
 func TestPathStatusSaysWhenTheRateSteps(t *testing.T) {
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "421 4.7.28 unusual rate"
 			}
@@ -496,8 +432,8 @@ func TestPathStatusSaysWhenTheRateSteps(t *testing.T) {
 func TestUnusedPathsAreForgotten(t *testing.T) {
 	var busy atomic.Bool
 	busy.Store(true)
-	mx := newFakeMX(t, func(m *fakeMX) {
-		m.reply = func(line string) string {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "MAIL") && busy.Load() {
 				return "421 4.7.0 too many connections, try later"
 			}
@@ -505,9 +441,9 @@ func TestUnusedPathsAreForgotten(t *testing.T) {
 		}
 	})
 	clk := newClock()
-	var rec transitions
+	var rec carriertest.Recorder
 	e := engine(mx, &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	busy.Store(false)
 	clk.Add(carrier.DefaultPathTTL - time.Minute)
@@ -518,7 +454,7 @@ func TestUnusedPathsAreForgotten(t *testing.T) {
 	if s, p := e.Snapshot(), e.Paths(); len(s.Paths) != 0 || len(p) != 0 {
 		t.Fatalf("snapshot %+v, paths %+v; want the unused path forgotten", s.Paths, p)
 	}
-	tr := rec.all()
+	tr := rec.All()
 	if last := tr[len(tr)-1]; len(tr) != 2 || last.Cause != carrier.CausePathPruned || last.Limit != carrier.InitialConnections-1 || last.NewLimit != carrier.InitialConnections {
 		t.Errorf("transitions %+v, want the signal then the prune back to the start", tr)
 	}
@@ -529,8 +465,8 @@ func TestUnusedPathsAreForgotten(t *testing.T) {
 }
 
 func TestPathsInUseAreKept(t *testing.T) {
-	throttle := func(m *fakeMX) {
-		m.reply = func(line string) string {
+	throttle := func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
 			if strings.HasPrefix(line, "RCPT") {
 				return "421 4.7.28 unusual rate"
 			}
@@ -539,7 +475,7 @@ func TestPathsInUseAreKept(t *testing.T) {
 	}
 	t.Run("paused", func(t *testing.T) {
 		clk := newClock()
-		e := engine(newFakeMX(t, throttle), &memQueue{})
+		e := engine(carriertest.NewMX(t, throttle), &memQueue{})
 		e.Now, e.PathTTL = clk.Now, time.Minute
 		e.Deliver(t.Context(), items(1, "example.com")[0])
 		e.Close()
@@ -554,9 +490,9 @@ func TestPathsInUseAreKept(t *testing.T) {
 	})
 	t.Run("override", func(t *testing.T) {
 		clk := newClock()
-		var rec transitions
-		e := engine(newFakeMX(t), &memQueue{})
-		e.Now, e.OnTransition, e.PathTTL = clk.Now, rec.add, time.Minute
+		var rec carriertest.Recorder
+		e := engine(carriertest.NewMX(t), &memQueue{})
+		e.Now, e.OnTransition, e.PathTTL = clk.Now, rec.Add, time.Minute
 		e.Deliver(t.Context(), items(1, "example.com")[0])
 		e.Close()
 		o, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 1, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)})
@@ -572,7 +508,7 @@ func TestPathsInUseAreKept(t *testing.T) {
 			t.Fatalf("paths %+v, want it forgotten after the override", p)
 		}
 		var got []string
-		for _, x := range rec.all() {
+		for _, x := range rec.All() {
 			got = append(got, fmt.Sprintf("%s %s", x.Cause, x.Override))
 		}
 		if want := []string{"override-set " + o.ID, "override-expired " + o.ID, "path-pruned "}; !slices.Equal(got, want) {
@@ -581,7 +517,7 @@ func TestPathsInUseAreKept(t *testing.T) {
 	})
 	t.Run("session", func(t *testing.T) {
 		clk := newClock()
-		e := engine(newFakeMX(t), &memQueue{})
+		e := engine(carriertest.NewMX(t), &memQueue{})
 		e.Now, e.PathTTL = clk.Now, time.Minute
 		e.Deliver(t.Context(), items(1, "example.com")[0])
 		clk.Add(time.Hour)
@@ -593,9 +529,9 @@ func TestPathsInUseAreKept(t *testing.T) {
 
 func TestRunForgetsUnusedPaths(t *testing.T) {
 	clk := newClock()
-	var rec transitions
-	e := engine(newFakeMX(t), &memQueue{})
-	e.Now, e.OnTransition = clk.Now, rec.add
+	var rec carriertest.Recorder
+	e := engine(carriertest.NewMX(t), &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.Add
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	e.Close()
 	clk.Add(carrier.DefaultPathTTL)
@@ -604,14 +540,14 @@ func TestRunForgetsUnusedPaths(t *testing.T) {
 	if err := e.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if tr := rec.all(); len(tr) != 1 || tr[0].Cause != carrier.CausePathPruned {
+	if tr := rec.All(); len(tr) != 1 || tr[0].Cause != carrier.CausePathPruned {
 		t.Errorf("transitions %+v, want Run to forget the unused path", tr)
 	}
 }
 
 func TestARateWaitFollowsTheClock(t *testing.T) {
 	clk := newClock()
-	e := engine(newFakeMX(t), &memQueue{})
+	e := engine(carriertest.NewMX(t), &memQueue{})
 	e.Clock = clk
 	e.Rate = func(netip.Addr, string) float64 { return 2 }
 	for range 2 {
@@ -621,10 +557,10 @@ func TestARateWaitFollowsTheClock(t *testing.T) {
 	}
 	waited := make(chan int, 1)
 	go func() {
-		for clk.waiting() == 0 {
+		for clk.Waiting() == 0 {
 			time.Sleep(time.Millisecond)
 		}
-		waited <- clk.waiting()
+		waited <- clk.Waiting()
 		clk.Add(500 * time.Millisecond)
 	}()
 	start := time.Now()
@@ -635,14 +571,14 @@ func TestARateWaitFollowsTheClock(t *testing.T) {
 }
 
 func TestASeedReplaysARun(t *testing.T) {
-	mx := newFakeMX(t)
+	mx := carriertest.NewMX(t)
 	run := func(seed uint64) (hosts []string, ids []string) {
 		clk := newClock()
 		e := engine(mx, &memQueue{})
 		e.Clock, e.Rand = clk, rand.New(rand.NewPCG(seed, 0))
-		e.Resolver = resolver{
-			mx: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 10}, {Host: "c.example.com.", Pref: 10}}},
-			ip: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}, "c.example.com": {local}},
+		e.Resolver = carriertest.Resolver{
+			MX: map[string][]*net.MX{"example.com": {{Host: "a.example.com.", Pref: 10}, {Host: "b.example.com.", Pref: 10}, {Host: "c.example.com.", Pref: 10}}},
+			IP: map[string][]netip.Addr{"a.example.com": {local}, "b.example.com": {local}, "c.example.com": {local}},
 		}
 		defer e.Close()
 		for range 12 {
@@ -676,8 +612,8 @@ func TestWaitsForASessionAndForIntervalFollowTheClock(t *testing.T) {
 	t.Run("session", func(t *testing.T) {
 		inData := make(chan struct{})
 		var once sync.Once
-		mx := newFakeMX(t, func(m *fakeMX) {
-			m.reply = func(line string) string {
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+			m.Reply = func(line string) string {
 				if line == "." {
 					once.Do(func() { close(inData) })
 					time.Sleep(time.Second)
@@ -692,7 +628,7 @@ func TestWaitsForASessionAndForIntervalFollowTheClock(t *testing.T) {
 		go e.Deliver(t.Context(), items(1, "example.com")[0])
 		<-inData
 		go func() {
-			for clk.waiting() == 0 {
+			for clk.Waiting() == 0 {
 				time.Sleep(time.Millisecond)
 			}
 			clk.Add(time.Minute)
@@ -706,12 +642,12 @@ func TestWaitsForASessionAndForIntervalFollowTheClock(t *testing.T) {
 	t.Run("interval", func(t *testing.T) {
 		clk := newClock()
 		q := &memQueue{}
-		e := engine(newFakeMX(t), q)
+		e := engine(carriertest.NewMX(t), q)
 		e.Clock, e.Interval = clk, time.Hour
 		ctx, cancel := context.WithCancel(t.Context())
 		ran := make(chan error)
 		go func() { ran <- e.Run(ctx) }()
-		for clk.waiting() == 0 {
+		for clk.Waiting() == 0 {
 			time.Sleep(time.Millisecond)
 		}
 		q.mu.Lock()

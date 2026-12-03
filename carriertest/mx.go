@@ -1,6 +1,13 @@
-package carrier_test
+// Package carriertest is the harness the carrier tests run on, for a
+// program that uses carrier to test its own behavior without real mail
+// servers, DNS or time: a scripted SMTP server (MX), a Resolver from
+// maps, a Clock it advances, a Recorder of transitions and a test
+// Certificate. Names and addresses are the caller's; use reserved ones
+// (example.com, 192.0.2.0/24).
+package carriertest
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -18,21 +25,25 @@ import (
 	"time"
 )
 
-// fakeMX is a scripted SMTP server on 127.0.0.1. reply, when set, answers
-// a command line in place of the default reply; "" keeps the default, and
-// "hang" never answers.
-type fakeMX struct {
-	t        *testing.T
-	ln       net.Listener
-	greeting string
-	ext      []string
-	tls      *tls.Config
-	reply    func(line string) string
-	// breakTLS answers STARTTLS and then closes the connection; drop
-	// closes it after each accepted message.
-	breakTLS bool
-	drop     bool
+// MX is a scripted SMTP server. It listens on 127.0.0.1 and, through
+// Dial, also serves in memory, so an Engine whose Dialer.DialContext is
+// Dial opens no socket. Set its fields before the first connection.
+type MX struct {
+	// Greeting is the first reply; one that is not 220 ends the session.
+	Greeting string
+	// Extensions are the EHLO keywords; STARTTLS is added when TLS is set.
+	Extensions []string
+	TLS        *tls.Config
+	// Reply, when set, answers a command line, or "." for the end of
+	// data, in place of the default reply. "" keeps the default; "hang"
+	// waits 5s and closes; "close" closes; "reset" sends 354 and resets
+	// the connection; a 421 reply closes after it.
+	Reply func(line string) string
+	// BreakTLS answers STARTTLS and then closes; Drop closes after each
+	// accepted message.
+	BreakTLS, Drop bool
 
+	ln       net.Listener
 	mu       sync.Mutex
 	lines    []string
 	messages []string
@@ -41,47 +52,88 @@ type fakeMX struct {
 	peak     int
 }
 
-func newFakeMX(t *testing.T, opts ...func(*fakeMX)) *fakeMX {
+// NewMX starts an MX with opts applied, closed when t ends.
+func NewMX(t testing.TB, opts ...func(*MX)) *MX {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &fakeMX{t: t, ln: ln, greeting: "220 mx.example.com ESMTP", ext: []string{"PIPELINING", "8BITMIME"}}
+	m := &MX{ln: ln, Greeting: "220 mx.example.com ESMTP", Extensions: []string{"PIPELINING", "8BITMIME"}}
 	for _, o := range opts {
 		o(m)
 	}
-	if m.tls != nil {
-		m.ext = append(m.ext, "STARTTLS")
+	if m.TLS != nil {
+		m.Extensions = append(m.Extensions, "STARTTLS")
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go m.serve()
 	return m
 }
 
-func (m *fakeMX) addr() netip.Addr { return netip.MustParseAddr("127.0.0.1") }
+// Addr is the address MX listens on, 127.0.0.1.
+func (m *MX) Addr() netip.Addr { return netip.MustParseAddr("127.0.0.1") }
 
-func (m *fakeMX) port() int { return m.ln.Addr().(*net.TCPAddr).Port }
+// Port is the TCP port MX listens on, for Dialer.Port.
+func (m *MX) Port() int { return m.ln.Addr().(*net.TCPAddr).Port }
 
-func (m *fakeMX) got() []string {
+// Close stops listening; sessions open go on.
+func (m *MX) Close() error { return m.ln.Close() }
+
+// Dial serves one session in memory, whatever the address, for
+// Dialer.DialContext.
+func (m *MX) Dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	client, server := net.Pipe()
+	m.mu.Lock()
+	m.conns++
+	m.mu.Unlock()
+	go m.session(server)
+	return client, nil
+}
+
+// Lines returns every command line received, in order.
+func (m *MX) Lines() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.lines...)
 }
 
-func (m *fakeMX) delivered() []string {
+// Count returns how many command lines start with verb.
+func (m *MX) Count(verb string) int {
+	n := 0
+	for _, l := range m.Lines() {
+		if strings.HasPrefix(l, verb) {
+			n++
+		}
+	}
+	return n
+}
+
+// Messages returns the body of each message taken, in order.
+func (m *MX) Messages() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.messages...)
 }
 
-func (m *fakeMX) connections() int {
+// Connections returns how many connections MX accepted.
+func (m *MX) Connections() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.conns
 }
 
-func (m *fakeMX) serve() {
+// Peak returns the most sessions open at once.
+func (m *MX) Peak() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.peak
+}
+
+func (m *MX) serve() {
 	for {
 		c, err := m.ln.Accept()
 		if err != nil {
@@ -94,23 +146,7 @@ func (m *fakeMX) serve() {
 	}
 }
 
-func (m *fakeMX) maxActive() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.peak
-}
-
-func (m *fakeMX) count(verb string) int {
-	n := 0
-	for _, l := range m.got() {
-		if strings.HasPrefix(l, verb) {
-			n++
-		}
-	}
-	return n
-}
-
-func (m *fakeMX) session(c net.Conn) {
+func (m *MX) session(c net.Conn) {
 	m.mu.Lock()
 	m.active++
 	m.peak = max(m.peak, m.active)
@@ -140,7 +176,7 @@ func (m *fakeMX) session(c net.Conn) {
 		}
 		return text.PrintfLine("%s", s) == nil
 	}
-	if !say(m.greeting) || !strings.HasPrefix(m.greeting, "220") {
+	if !say(m.Greeting) || !strings.HasPrefix(m.Greeting, "220") {
 		return
 	}
 	for {
@@ -152,8 +188,8 @@ func (m *fakeMX) session(c net.Conn) {
 		m.lines = append(m.lines, line)
 		m.mu.Unlock()
 		verb := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
-		if m.reply != nil {
-			if r := m.reply(line); r != "" {
+		if m.Reply != nil {
+			if r := m.Reply(line); r != "" {
 				if !say(r) {
 					return
 				}
@@ -165,7 +201,7 @@ func (m *fakeMX) session(c net.Conn) {
 		}
 		switch verb {
 		case "EHLO":
-			lines := append([]string{"mx.example.com"}, m.ext...)
+			lines := append([]string{"mx.example.com"}, m.Extensions...)
 			for i := range lines {
 				sep := "-"
 				if i == len(lines)-1 {
@@ -179,10 +215,10 @@ func (m *fakeMX) session(c net.Conn) {
 			say("250 2.0.0 Ok")
 		case "STARTTLS":
 			say("220 2.0.0 Ready to start TLS")
-			if m.breakTLS {
+			if m.BreakTLS {
 				return
 			}
-			tc := tls.Server(c, m.tls)
+			tc := tls.Server(c, m.TLS)
 			if tc.Handshake() != nil {
 				return
 			}
@@ -198,8 +234,8 @@ func (m *fakeMX) session(c net.Conn) {
 			m.messages = append(m.messages, string(body))
 			n := len(m.messages)
 			m.mu.Unlock()
-			if m.reply != nil {
-				if r := m.reply("."); r != "" {
+			if m.Reply != nil {
+				if r := m.Reply("."); r != "" {
 					if !say(r) {
 						return
 					}
@@ -207,7 +243,7 @@ func (m *fakeMX) session(c net.Conn) {
 				}
 			}
 			say("250 2.0.0 Ok: queued as Q" + strconv.Itoa(n))
-			if m.drop {
+			if m.Drop {
 				return
 			}
 		case "QUIT":
@@ -219,15 +255,9 @@ func (m *fakeMX) session(c net.Conn) {
 	}
 }
 
-// certificate returns a server configuration with a certificate for host
-// and the pool of the CA that issued it.
-func certificate(t *testing.T, host string) (*tls.Config, *x509.CertPool) {
-	t.Helper()
-	return certificateUntil(t, host, time.Now().Add(time.Hour))
-}
-
-// certificateUntil is certificate with a leaf that expires at notAfter.
-func certificateUntil(t *testing.T, host string, notAfter time.Time) (*tls.Config, *x509.CertPool) {
+// Certificate returns a server configuration for host, with a leaf that
+// expires at notAfter, and the pool of the CA that issued it.
+func Certificate(t testing.TB, host string, notAfter time.Time) (*tls.Config, *x509.CertPool) {
 	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

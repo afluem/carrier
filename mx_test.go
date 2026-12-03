@@ -1,7 +1,6 @@
 package carrier_test
 
 import (
-	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -11,52 +10,11 @@ import (
 	"github.com/afluem/bounce"
 
 	"github.com/afluem/carrier"
+	"github.com/afluem/carrier/carriertest"
 )
 
-type resolver struct {
-	mx    map[string][]*net.MX
-	mxErr error
-	ip    map[string][]netip.Addr
-	ipErr error
-}
-
-func notFound(name string) error {
-	return &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
-}
-
-func (r resolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) {
-	if r.mxErr != nil {
-		return nil, r.mxErr
-	}
-	mxs, ok := r.mx[name]
-	if !ok {
-		return nil, notFound(name)
-	}
-	out := make([]*net.MX, len(mxs))
-	for i, m := range mxs {
-		out[i] = &net.MX{Host: m.Host, Pref: m.Pref}
-	}
-	return out, nil
-}
-
-func (r resolver) LookupNetIP(_ context.Context, network, host string) ([]netip.Addr, error) {
-	if r.ipErr != nil {
-		return nil, r.ipErr
-	}
-	var addrs []netip.Addr
-	for _, a := range r.ip[host] {
-		if network == "ip" || (network == "ip4") == a.Is4() {
-			addrs = append(addrs, a)
-		}
-	}
-	if len(addrs) == 0 {
-		return nil, notFound(host)
-	}
-	return addrs, nil
-}
-
 func TestMailHostsByPreference(t *testing.T) {
-	r := resolver{mx: map[string][]*net.MX{"example.com": {
+	r := carriertest.Resolver{MX: map[string][]*net.MX{"example.com": {
 		{Host: "c.mx.example.com.", Pref: 20},
 		{Host: "a.mx.example.com.", Pref: 10},
 		{Host: "b.mx.example.com.", Pref: 10},
@@ -78,7 +36,7 @@ func TestMailHostsByPreference(t *testing.T) {
 }
 
 func TestMailHostsWithoutMX(t *testing.T) {
-	r := resolver{ip: map[string][]netip.Addr{"example.net": {netip.MustParseAddr("192.0.2.1")}}}
+	r := carriertest.Resolver{IP: map[string][]netip.Addr{"example.net": {netip.MustParseAddr("192.0.2.1")}}}
 	hosts, err := carrier.MailHosts(t.Context(), r, "example.net")
 	if err != nil || !slices.Equal(hosts, []string{"example.net"}) {
 		t.Errorf("MailHosts = %q, %v; want the domain itself", hosts, err)
@@ -88,12 +46,12 @@ func TestMailHostsWithoutMX(t *testing.T) {
 func TestMailHostsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		r        resolver
+		r        carriertest.Resolver
 		code     int
 		category bounce.Category
 	}{
-		{"null MX", resolver{mx: map[string][]*net.MX{"example.com": {{Host: ".", Pref: 0}}}}, 556, bounce.CategoryDomainUnknown},
-		{"no MX and no address", resolver{}, 550, bounce.CategoryDomainUnknown},
+		{"null MX", carriertest.Resolver{MX: map[string][]*net.MX{"example.com": {{Host: ".", Pref: 0}}}}, 556, bounce.CategoryDomainUnknown},
+		{"no MX and no address", carriertest.Resolver{}, 550, bounce.CategoryDomainUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := carrier.MailHosts(t.Context(), tc.r, "example.com")
@@ -109,10 +67,10 @@ func TestMailHostsLookupFails(t *testing.T) {
 	timeout := &net.DNSError{Err: "i/o timeout", Name: "example.com", IsTimeout: true}
 	for _, tc := range []struct {
 		name string
-		r    resolver
+		r    carriertest.Resolver
 	}{
-		{"MX", resolver{mxErr: timeout}},
-		{"address", resolver{ipErr: timeout}},
+		{"MX", carriertest.Resolver{MXErr: timeout}},
+		{"address", carriertest.Resolver{IPErr: timeout}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := carrier.MailHosts(t.Context(), tc.r, "example.com")
