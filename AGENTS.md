@@ -4,8 +4,10 @@ Instructions for coding agents working on this repository.
 
 ## Commands
 
-- `just check`: gofmt, go vet, staticcheck, race tests, govulncheck. Run it
-  before and after a change; a change is done when it passes.
+- `just check`: gofmt, go vet, staticcheck, race tests, govulncheck, in
+  every module of `modules`. Run it before and after a change, with
+  `CARRIER_TEST_DATABASE_URL` set so `sqlqueue`'s tests run; a change
+  is done when it passes.
 - `just check-ci`: what CI runs (adds `go mod tidy -diff`).
 - `just docs`: serve the documentation site; `just docs-build` builds it.
 - `just bench`: the benchmarks.
@@ -99,6 +101,23 @@ Instructions for coding agents working on this repository.
   `NotBefore` (one minute doubled up to an hour), `Item.Claim` fencing,
   and `OnRecord`, called outside the lock and in parallel. Not durable;
   it is public API like the root package.
+- `sqlqueue/`: its own Go module (`github.com/afluem/carrier/sqlqueue`,
+  `replace ../` until the carrier release it needs is out), so pgx, its
+  test driver, stays out of carrier's `go.mod`; not yet a
+  release-please package. `Queue` on PostgreSQL 13+ through
+  `database/sql`: `Claim` is one statement (`busy` rows in `sending`
+  with a live lease per domain, `due` read with `FOR UPDATE SKIP LOCKED`
+  up to `ScanFactor` times max, ranked per domain against `PerDomain`)
+  that sets `state`, `claims` (the token) and the lease in
+  `next_attempt_at`; `Record` locks the row, drops a stale deferral,
+  turns a deferral past `GiveUpAfter` into a bounce with
+  `carrier.ReasonExpired`, deletes a final item and runs `OnRecord` in
+  the same transaction. `Migrate` applies `migrations` under an advisory
+  lock; the table in `docs/content/docs/guides/postgres-queue.md` is a
+  stored contract: a schema change is a new entry in `migrations`, bumps
+  `SchemaVersion` and updates that table. Tests run on
+  `CARRIER_TEST_DATABASE_URL`, one schema per test (`open`), skip
+  without it and fail without it in CI.
 - `carriertest/`: the public test harness, also what the package's own
   tests run on: `MX`, a scripted SMTP server on 127.0.0.1 and in memory
   through `MX.Dial` (for `Dialer.DialContext`), whose `Reply` hook
@@ -144,6 +163,8 @@ Instructions for coding agents working on this repository.
   `just title-check`. Never edit `CHANGELOG.md` or
   `.release-please-manifest.json` by hand.
 - Dependencies: the standard library and `github.com/afluem/*` modules.
+  A package that needs another (a database driver) is its own module,
+  as `sqlqueue/`, listed in the justfile's `modules`.
 - Every failure a caller sees is an `*Error` with its `Stage`; a reply is
   classified with `bounce.ClassifyReply`; `Temporary` is a 4xx reply or
   no reply at all.
@@ -159,8 +180,9 @@ Instructions for coding agents working on this repository.
   `observe` sets `signal`; `change` emits one override cause per path,
   whether or not a limit moved; `sweep` sets `path-pruned`.
 - `Outcome.Reason` values are a stored contract: add one with its row in
-  the table in `docs/content/docs/concepts/outcomes.md` and a case in `TestEveryOutcomeSaysWhy`; never rename
-  one. The step that decides an outcome before a session sets it
+  the table in `docs/content/docs/concepts/outcomes.md` and a case in `TestEveryOutcomeSaysWhy`
+  (a reason only a queue sets, `ReasonExpired`, is tested by that
+  queue); never rename one. The step that decides an outcome before a session sets it
   (`deliver`); `reasonOf` derives the rest from `Err`.
 - The trace never holds the message body.
 - `Send` refuses a `Raw` with a bare CR (`ErrBareCR`, permanent, before

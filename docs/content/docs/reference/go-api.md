@@ -1,7 +1,7 @@
 ---
 title: Go API
 weight: 1
-description: The public API of carrier, memqueue, carriertest and queuetest.
+description: The public API of carrier, memqueue, sqlqueue, carriertest and queuetest.
 ---
 
 The full documentation is on
@@ -41,6 +41,17 @@ Sentinel values for `errors.Is`. A delivery failure wraps one in an
   and examples. `Add` stores an item, `Len` counts them; `Lease`,
   `Backoff`, `PerDomain` and `Now` tune it; `OnRecord` receives each
   outcome. Not durable.
+
+## sqlqueue
+
+A separate module, `github.com/afluem/carrier/sqlqueue`
+([PostgreSQL queue](../../guides/postgres-queue/)).
+
+- `sqlqueue.Queue`: a `carrier.Queue` on PostgreSQL. `Add` and `AddTx`
+  store an item; `Lease`, `PerDomain`, `Backoff`, `GiveUpAfter` and
+  `Now` tune it; `OnRecord` runs in the recording transaction.
+- `sqlqueue.Migrate`, `SchemaVersion`, `ErrSchemaVersion`: the table and
+  its version.
 
 ## carriertest and queuetest
 

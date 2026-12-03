@@ -1,14 +1,15 @@
 ---
 title: Implementing a queue
-weight: 1
+weight: 2
 description: The Queue contract - claims, leases, fencing, recording, fairness and shutdown, and the tests that check it.
 ---
 
-carrier keeps no durable queue. Your `Queue` hands out due items
-(`Claim`) and stores each [outcome](../../concepts/outcomes/)
-(`Record`), in your database. `memqueue` is the in-memory reference: it
-passes `queuetest.Run` and shows each rule below in about a hundred
-lines.
+A `Queue` hands out due items (`Claim`) and stores each
+[outcome](../../concepts/outcomes/) (`Record`). carrier ships two:
+`sqlqueue` on PostgreSQL ([PostgreSQL queue](../postgres-queue/)) and
+`memqueue` in memory, the reference that shows each rule below in about
+a hundred lines. Implement your own for another store, or when the
+queue's rows must live in your schema.
 
 ## Leases
 

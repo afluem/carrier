@@ -26,7 +26,7 @@ Go 1.26 or later. Depends only on the standard library and
 
 ```go
 e := &carrier.Engine{
-	Queue:    q, // memqueue to start; your own Claim and Record, checked with queuetest.Run
+	Queue:    q, // memqueue to start, sqlqueue on PostgreSQL, or your own checked with queuetest.Run
 	Resolver: net.DefaultResolver,
 	Dialer:   carrier.Dialer{HELO: "mail.example.org"},
 	Route: func(ctx context.Context, it carrier.Item) (carrier.Source, error) {
@@ -40,8 +40,9 @@ Each outcome is delivered, bounced or deferred, with a stable `Reason`.
 A Gmail `421 4.7.28` pauses that sending address's path to Google and
 cuts its rate; the other paths keep sending.
 
-carrier does not accept mail, store the queue, sign DKIM or coordinate
-nodes: the program that embeds it does.
+carrier does not accept mail, sign DKIM or coordinate nodes: the
+program that embeds it does. The queue can be `sqlqueue` on PostgreSQL,
+a separate module, or one you implement.
 
 ## Learn more
 
@@ -49,6 +50,8 @@ nodes: the program that embeds it does.
   every `Reason`, and when a delivery is uncertain.
 - [Shaping](https://afluem.github.io/carrier/docs/concepts/shaping/):
   how a path adapts to its provider.
+- [PostgreSQL queue](https://afluem.github.io/carrier/docs/guides/postgres-queue/):
+  `sqlqueue`, its table and recording in your transaction.
 - [Implementing a queue](https://afluem.github.io/carrier/docs/guides/implementing-a-queue/):
   claims, leases, recording and shutdown.
 - [Guarantees and limits](https://afluem.github.io/carrier/docs/project/guarantees/).

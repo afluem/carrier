@@ -36,10 +36,12 @@ It claims the oldest due items first, at most `PerDomain` (10) of one
 domain in flight, and waits a minute after a deferral, doubled up to an
 hour. It loses every item when the process ends.
 
-## Use your own queue
+## Use a durable queue
 
-For production, implement `Queue` on your database: `Claim` returns due
-items, `Record` stores each outcome. Check it with `queuetest.Run`
+For production, `sqlqueue.Queue` keeps the items in PostgreSQL
+([PostgreSQL queue](../guides/postgres-queue/)). On another store,
+implement `Queue`: `Claim` returns due items, `Record` stores each
+outcome. Check it with `queuetest.Run`
 ([Implementing a queue](../guides/implementing-a-queue/)).
 
 ## Handle every status

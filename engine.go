@@ -142,6 +142,10 @@ const (
 	// ReasonTimeout: no session was free within Engine.AttemptTimeout
 	// (ErrAttemptTimeout).
 	ReasonTimeout Reason = "timeout"
+	// ReasonExpired: the queue gave up on an item still deferred after
+	// its maximum age and recorded it as bounced; the Engine never sets
+	// it.
+	ReasonExpired Reason = "expired"
 )
 
 // Status is what an attempt came to.

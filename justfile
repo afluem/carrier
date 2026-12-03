@@ -3,6 +3,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 staticcheck := "honnef.co/go/tools/cmd/staticcheck@v0.8.2"
 govulncheck := "golang.org/x/vuln/cmd/govulncheck@v1.10.0"
 hugo := "github.com/gohugoio/hugo@v0.170.1"
+modules := ". sqlqueue"
 
 [private]
 default:
@@ -22,25 +23,25 @@ check-ci: check tidy-check
 fmt-check:
     @files="$(gofmt -l .)"; if [ -n "$files" ]; then echo "$files"; echo "run: just fmt"; exit 1; fi
 
-[doc("go vet")]
+[doc("go vet, in every module")]
 vet:
-    go vet ./...
+    for m in {{modules}}; do (cd "$m" && go vet ./...); done
 
-[doc("staticcheck")]
+[doc("staticcheck, in every module")]
 lint:
-    go run {{staticcheck}} ./...
+    for m in {{modules}}; do (cd "$m" && go run {{staticcheck}} ./...); done
 
-[doc("Tests with the race detector")]
+[doc("Tests with the race detector, in every module; sqlqueue's need CARRIER_TEST_DATABASE_URL, a PostgreSQL database where they create and drop schemas")]
 test:
-    go test -race -count=1 ./...
+    for m in {{modules}}; do (cd "$m" && go test -race -count=1 ./...); done
 
-[doc("govulncheck against the Go vulnerability database")]
+[doc("govulncheck against the Go vulnerability database, in every module")]
 vuln:
-    go run {{govulncheck}} ./...
+    for m in {{modules}}; do (cd "$m" && go run {{govulncheck}} ./...); done
 
-[doc("Fail if go.mod or go.sum are not tidy")]
+[doc("Fail if go.mod or go.sum are not tidy, in every module")]
 tidy-check:
-    go mod tidy -diff
+    for m in {{modules}}; do (cd "$m" && go mod tidy -diff); done
 
 [doc("Serve the documentation site at http://localhost:1313/carrier/")]
 docs:
@@ -52,7 +53,7 @@ docs-build:
 
 [doc("Benchmarks")]
 bench:
-    go test -run='^$' -bench=. -benchmem ./...
+    for m in {{modules}}; do (cd "$m" && go test -run='^$' -bench=. -benchmem ./...); done
 
 commit_pattern :='^(feat|fix|perf|revert|docs|build|ci|chore|refactor|test)(\([a-z0-9-]+\))?!?: [^A-Z].*$'
 

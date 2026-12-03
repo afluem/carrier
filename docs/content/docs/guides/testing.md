@@ -1,6 +1,6 @@
 ---
 title: Testing
-weight: 3
+weight: 4
 description: Test a program that uses carrier without mail servers, DNS or waiting, and the suite carrier runs on itself.
 ---
 

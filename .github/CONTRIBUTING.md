@@ -27,6 +27,16 @@ just bench     # benchmarks
 just docs      # serve the documentation site at http://localhost:1313/carrier/
 ```
 
+The recipes run in both Go modules: the root and `sqlqueue/`, which has
+its own `go.mod` so its PostgreSQL driver stays out of carrier's
+dependencies. `sqlqueue`'s tests need `CARRIER_TEST_DATABASE_URL`, a
+PostgreSQL 13 or later database where they create and drop one schema
+per test; without it they skip, and in CI (`CI` set) they fail:
+
+```
+CARRIER_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/db?sslmode=disable' just check
+```
+
 The documentation site lives in `docs/`, built on
 [hugo-template](https://afluem.github.io/hugo-template/). Pages are
 Markdown under `docs/content/`, and merging to `main` publishes them to

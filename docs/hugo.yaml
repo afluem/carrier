@@ -62,7 +62,7 @@ params:
       records an Outcome for each attempt. It depends only on the standard
       library and github.com/afluem/bounce.
     instructions:
-      - "Common path: `e := &carrier.Engine{Queue: q, Resolver: net.DefaultResolver, Dialer: carrier.Dialer{HELO: ...}, Route: ...}; e.Run(ctx)`. For development and tests `q := &memqueue.Queue{OnRecord: ...}; q.Add(item)` (in memory, not durable). For production implement `carrier.Queue` (`Claim(ctx, max)`, `Record(ctx, item, outcome)`) on a database and check it with `queuetest.Run`."
+      - "Common path: `e := &carrier.Engine{Queue: q, Resolver: net.DefaultResolver, Dialer: carrier.Dialer{HELO: ...}, Route: ...}; e.Run(ctx)`. For development and tests `q := &memqueue.Queue{OnRecord: ...}; q.Add(item)` (in memory, not durable). For production on PostgreSQL `sqlqueue.Migrate(ctx, db)` then `q := &sqlqueue.Queue{DB: db, OnRecord: ...}` (module `github.com/afluem/carrier/sqlqueue`; `AddTx` queues in the caller's transaction, `OnRecord` writes in the recording one). On another store implement `carrier.Queue` (`Claim(ctx, max)`, `Record(ctx, item, outcome)`) and check it with `queuetest.Run`."
       - "Read `Outcome.Status` (delivered, bounced, deferred) then `Outcome.Reason`. A deferral is due at `NotBefore` when set. `Outcome.Uncertain` means the server may already have the message; a retry may duplicate it."
       - "`Record` must be idempotent and must ignore a deferral whose `Item.Claim` is not the item's current claim. A queue lease must exceed `AttemptTimeout` plus one transaction (more than 9 minutes with the defaults)."
       - "Limits are per process: give each sending address one Engine. Share budgets through `Engine.Admit`. Move an address with `SnapshotSource` then `Restore`."
