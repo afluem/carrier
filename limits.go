@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"time"
@@ -79,6 +80,7 @@ func take(tat *time.Time, now time.Time, rate float64) time.Duration {
 	if rate <= 0 {
 		return 0
 	}
+	rate = max(rate, MinRate)
 	interval := time.Duration(float64(time.Second) / rate)
 	tolerance := time.Duration(float64(interval) * (max(1, rate) - 1))
 	if tat.Before(now) {
@@ -101,7 +103,8 @@ type Override struct {
 	Provider string
 	// Connections, when above 0, caps the path's sessions.
 	Connections int
-	// Rate, when above 0, caps the path's messages a second.
+	// Rate, when above 0, caps the path's messages a second; it is at
+	// least MinRate, and Pause stops the path instead.
 	Rate float64
 	// Pause stops the path.
 	Pause bool
@@ -114,19 +117,12 @@ type Override struct {
 }
 
 // Override applies o to its path and returns it with its ID. It refuses
-// an override without a reason, without an effect, or that does not end
-// within MaxOverride.
+// an override without a reason, without an effect, with a rate that is
+// not a number or below MinRate, or that does not end within
+// MaxOverride.
 func (e *Engine) Override(o Override) (Override, error) {
-	now := e.now()
-	switch {
-	case o.Reason == "":
-		return Override{}, errors.New("carrier: an override needs a reason")
-	case !o.Pause && o.Connections <= 0 && o.Rate <= 0:
-		return Override{}, errors.New("carrier: an override needs a pause, a connection limit or a rate")
-	case o.Connections < 0 || o.Rate < 0:
-		return Override{}, errors.New("carrier: an override's limits cannot be negative")
-	case !o.Until.After(now) || o.Until.Sub(now) > MaxOverride:
-		return Override{}, fmt.Errorf("carrier: an override must end within %s", MaxOverride)
+	if err := o.check(e.now()); err != nil {
+		return Override{}, err
 	}
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
@@ -134,6 +130,25 @@ func (e *Engine) Override(o Override) (Override, error) {
 	key := poolKey{source: o.Source, provider: o.Provider}
 	e.change(key, func(p *pool) { p.overrides = append(p.overrides, o) }, o.Actor, o.ID)
 	return o, nil
+}
+
+// check returns why o cannot apply at now, or nil.
+func (o Override) check(now time.Time) error {
+	switch {
+	case o.Reason == "":
+		return errors.New("carrier: an override needs a reason")
+	case math.IsNaN(o.Rate) || math.IsInf(o.Rate, 0):
+		return errors.New("carrier: an override's rate must be a finite number")
+	case !o.Pause && o.Connections <= 0 && o.Rate <= 0:
+		return errors.New("carrier: an override needs a pause, a connection limit or a rate")
+	case o.Connections < 0 || o.Rate < 0:
+		return errors.New("carrier: an override's limits cannot be negative")
+	case o.Rate > 0 && o.Rate < MinRate:
+		return fmt.Errorf("carrier: an override's rate must be at least %g a second; a pause stops the path", MinRate)
+	case !o.Until.After(now) || o.Until.Sub(now) > MaxOverride:
+		return fmt.Errorf("carrier: an override must end within %s", MaxOverride)
+	}
+	return nil
 }
 
 // CancelOverride ends the override with id before it expires.

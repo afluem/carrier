@@ -168,7 +168,8 @@ receiver documents them.
 
 `Engine.Override` lowers a path's connections or rate, or pauses it,
 with a required reason and actor, until a time at most `MaxOverride`
-(24 hours) away; it never raises a limit. `CancelOverride` ends one,
+(24 hours) away; it never raises a limit. A rate must be a finite number
+of at least `MinRate`; a pause stops a path instead. `CancelOverride` ends one,
 `Overrides` lists them. These are the writes an operator or an agent
 makes.
 
@@ -187,8 +188,10 @@ and only the queue can hold that domain's items on every path and node.
 pause and last signal, rate and its ramp, overrides) as `PathState`
 values that encode to JSON; `Restore` hands them to a new Engine before
 `Run`, so a restart keeps a pause and its backoff. Restore emits no
-`Transition`, clamps limits to the current ceilings and drops overrides
-that ended or end more than `MaxOverride` away. `OnTransition` is a
+`Transition`, clamps limits to the current ceilings, starts a rate that
+is not a finite number at its ceiling and drops every override
+`Engine.Override` would refuse now, such as one that ended or ends more
+than `MaxOverride` away. `OnTransition` is a
 moment worth storing a snapshot.
 
 ## Providers

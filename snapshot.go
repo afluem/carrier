@@ -1,6 +1,7 @@
 package carrier
 
 import (
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -53,9 +54,10 @@ func (e *Engine) Snapshot() []PathState {
 
 // Restore sets the learned state of each path in states, as Snapshot
 // returned it, without a Transition: the state was reported when it
-// changed. Limits are clamped to the path's ceilings when used, and an
-// override that has ended, or ends more than MaxOverride from now, is
-// dropped. Restore belongs before Run.
+// changed. Limits are clamped to the path's ceilings when used, a rate
+// that is not a finite number starts at the ceiling, and an override
+// Engine.Override would refuse now, such as one that has ended or ends
+// more than MaxOverride from now, is dropped. Restore belongs before Run.
 func (e *Engine) Restore(states []PathState) {
 	now := e.now()
 	e.mu.Lock()
@@ -63,9 +65,12 @@ func (e *Engine) Restore(states []PathState) {
 	for _, s := range states {
 		p := e.pool(poolKey{source: s.Source, provider: s.Provider})
 		p.ctl = controller{limit: max(0, s.Limit), clean: max(0, s.Clean), until: s.Until, last: s.Last}
-		p.rate = rateCtl{rate: max(0, s.Rate), step: s.RateStep}
+		p.rate = rateCtl{step: s.RateStep}
+		if s.Rate > 0 && !math.IsInf(s.Rate, 0) {
+			p.rate.rate = s.Rate
+		}
 		p.overrides = slices.DeleteFunc(slices.Clone(s.Overrides), func(o Override) bool {
-			return !o.Until.After(now) || o.Until.Sub(now) > MaxOverride
+			return o.check(now) != nil
 		})
 		p.seenSet = false
 	}

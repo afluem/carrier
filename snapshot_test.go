@@ -3,6 +3,7 @@ package carrier_test
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/netip"
 	"strings"
 	"sync"
@@ -76,6 +77,9 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 		Overrides: []carrier.Override{
 			{ID: "ended", Pause: true, Reason: "x", Until: clk.Now().Add(-time.Minute)},
 			{ID: "too-long", Pause: true, Reason: "x", Until: clk.Now().Add(carrier.MaxOverride + time.Minute)},
+			{ID: "no-reason", Pause: true, Until: clk.Now().Add(time.Hour)},
+			{ID: "nan", Rate: math.NaN(), Reason: "x", Until: clk.Now().Add(time.Hour)},
+			{ID: "under-the-floor", Rate: 1e-12, Reason: "x", Until: clk.Now().Add(time.Hour)},
 			{ID: "kept", Connections: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
 		},
 	}})
@@ -121,5 +125,19 @@ func TestSnapshotCarriesCleanCount(t *testing.T) {
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	if s := e.Snapshot(); len(s) != 1 || s[0].Limit != carrier.InitialConnections || s[0].Clean != 1 {
 		t.Errorf("snapshot %+v, want limit %d with one clean delivery", s, carrier.InitialConnections)
+	}
+}
+
+func TestRestoreStartsANonFiniteRateAtTheCeiling(t *testing.T) {
+	for _, rate := range []float64{math.NaN(), math.Inf(1)} {
+		e := engine(newFakeMX(t), &memQueue{})
+		e.Rate = func(netip.Addr, string) float64 { return 10 }
+		e.Restore([]carrier.PathState{{Provider: "mx.example.com", Rate: rate}})
+		if _, err := json.Marshal(e.Snapshot()); err != nil {
+			t.Fatalf("rate %v: the snapshot does not marshal: %v", rate, err)
+		}
+		if p := path(t, e); p.Rate != 10 {
+			t.Errorf("rate %v restored as %v, want the ceiling 10", rate, p.Rate)
+		}
 	}
 }

@@ -96,8 +96,10 @@ Instructions for coding agents working on this repository.
   signal (`limits.forced`, `admit`, `acquire`), never an Override's
   pause, rate or connection limit.
 - Automation and overrides only lower a path below its ceilings
-  (`Connections`, `Rate`), never above them. An override needs a reason
-  and ends within `MaxOverride`.
+  (`Connections`, `Rate`), never above them. An override needs a reason,
+  a finite rate of at least `MinRate` and an end within `MaxOverride`;
+  `Override.check` holds these rules for `Engine.Override` and
+  `Restore` alike.
 - Tests on the fake `clock` must not wait for a rate: `admit` sleeps in
   real time while the fake clock stands still. Use a rate whose interval
   exceeds `RateWait`, or the real clock.

@@ -2,6 +2,7 @@ package carrier_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/netip"
@@ -115,10 +116,24 @@ func TestOverrideRefused(t *testing.T) {
 		{Reason: "noise", Connections: -1, Rate: 1, Until: now.Add(time.Hour)},
 		{Reason: "noise", Pause: true, Until: now.Add(-time.Minute)},
 		{Reason: "noise", Pause: true, Until: now.Add(carrier.MaxOverride + time.Minute)},
+		{Reason: "noise", Rate: math.NaN(), Until: now.Add(time.Hour)},
+		{Reason: "noise", Rate: math.Inf(1), Until: now.Add(time.Hour)},
+		{Reason: "noise", Pause: true, Rate: math.Inf(-1), Until: now.Add(time.Hour)},
+		{Reason: "noise", Rate: 1e-12, Until: now.Add(time.Hour)},
+		{Reason: "noise", Rate: carrier.MinRate / 2, Until: now.Add(time.Hour)},
 	} {
 		if _, err := e.Override(o); err == nil {
 			t.Errorf("Override(%+v) succeeded", o)
 		}
+	}
+	if len(e.Overrides()) != 0 {
+		t.Fatalf("overrides %+v after refused calls", e.Overrides())
+	}
+	if _, err := e.Override(carrier.Override{Reason: "noise", Rate: carrier.MinRate, Until: now.Add(time.Hour)}); err != nil {
+		t.Errorf("an override at MinRate: %v", err)
+	}
+	if _, err := json.Marshal(e.Snapshot()); err != nil {
+		t.Errorf("the snapshot does not marshal: %v", err)
 	}
 	if err := e.CancelOverride("missing"); err == nil {
 		t.Error("CancelOverride of an unknown id succeeded")
@@ -311,5 +326,20 @@ func TestForceObeysAPauseThatStartsBeforeTheSession(t *testing.T) {
 	out := e.Deliver(t.Context(), it)
 	if !errors.Is(out.Err, carrier.ErrPaused) || mx.connections() != 0 {
 		t.Fatalf("forced item paused after admission: %+v, %d connections; want ErrPaused until %s and none", out, mx.connections(), pause.Until)
+	}
+}
+
+func TestATinyRateCeilingWaitsAtTheFloor(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Rate = func(netip.Addr, string) float64 { return 1e-12 }
+	if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+		t.Fatalf("first item: %+v", out)
+	}
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if want := clk.Now().Add(time.Minute); !errors.Is(out.Err, carrier.ErrRateLimited) || !out.NotBefore.Equal(want) {
+		t.Fatalf("second item: %v not before %s, want ErrRateLimited until %s, one message a minute", out.Err, out.NotBefore, want)
 	}
 }
