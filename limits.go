@@ -73,14 +73,22 @@ func (r *rateCtl) cut(now, from time.Time, ceiling float64) (before, after float
 	return before, r.rate
 }
 
+// spacing is the time one message takes of rate, 0 for no rate.
+func spacing(rate float64) time.Duration {
+	if rate <= 0 {
+		return 0
+	}
+	return time.Duration(float64(time.Second) / max(rate, MinRate))
+}
+
 // take spends one message of rate at now, or returns how long until one
 // is free without spending it.
 func take(tat *time.Time, now time.Time, rate float64) time.Duration {
 	if rate <= 0 {
 		return 0
 	}
+	interval := spacing(rate)
 	rate = max(rate, MinRate)
-	interval := time.Duration(float64(time.Second) / rate)
 	tolerance := time.Duration(float64(interval) * (max(1, rate) - 1))
 	if tat.Before(now) {
 		*tat = now

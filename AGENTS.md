@@ -32,7 +32,7 @@ Instructions for coding agents working on this repository.
   change (a signal, a ramp step, a pause or override that ended) is
   emitted once. `sweep` forgets a path unused for `PathTTL` with no
   session, pause or override (`pool.used`, set by `pool`), emitting
-  `path-pruned`; `Run`, `Paths` and `Snapshot` call it. `admit` takes the item's rate token after the MX
+  `path-pruned`; `Run`, `Paths` and `Snapshot` call it. `admit` takes the item's rate token (and returns what it spent, which `refund` gives back when `Engine.Admit` defers) after the MX
   lookup, which names the provider, and before any address lookup or
   session. `Paths` and `OnTransition` expose the state.
 - `shaping.go`: `Classify` and the ordered `shapingRules` (enhanced
@@ -144,7 +144,8 @@ Instructions for coding agents working on this repository.
   reports the waiter. Randomness goes through `Engine.shuffle` and
   `newID`, so a seeded `Engine.Rand` replays a run.
 - Engine limits are per process; anything shared between processes
-  belongs to the `Queue` or the caller. `Outcome.Signal` is how a
+  belongs to the `Queue` or the caller (`Engine.Admit`); never a
+  coordinator the Engine requires. `Outcome.Signal` is how a
   domain-scope signal reaches it.
 - Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)
   and talk only to `carriertest.MX` (127.0.0.1 or `MX.Dial`).

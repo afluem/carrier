@@ -101,6 +101,8 @@ const (
 	ReasonRate Reason = "rate"
 	// ReasonRoute: Engine.Route failed or deferred the item (DeferUntil).
 	ReasonRoute Reason = "route"
+	// ReasonAdmit: Engine.Admit deferred the item (DeferUntil).
+	ReasonAdmit Reason = "admit"
 	// ReasonDNS: the MX or address lookup failed, the domain has a null
 	// MX or no mail host, or no host has an address of the source's
 	// family.
@@ -228,6 +230,13 @@ type Engine struct {
 	// zero Source. An error defers the item without a session, until the
 	// time DeferUntil gives it.
 	Route func(ctx context.Context, item Item) (Source, error)
+	// Admit, when set, is asked once the item's path (its Source.Addr and
+	// provider) is known and the path's own pause and rate let it go, and
+	// before any address lookup or session: the place for a budget or a
+	// hold shared between Engines, kept by the caller. An error defers the
+	// item with ReasonAdmit, until the time DeferUntil gives it, and gives
+	// the path's rate back.
+	Admit func(ctx context.Context, source netip.Addr, provider string, item Item) error
 	// Providers are the mailbox providers the Engine knows; nil means
 	// DefaultProviders. A path's provider is the first whose MX suffixes
 	// match every mail host of the item's domain, else the Site of those
@@ -521,9 +530,21 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	}
 	key := poolKey{source: src.Addr, provider: e.provider(item.Domain, hosts)}
 	out.Provider = key.provider
-	if at, err := e.admit(ctx, key, item.Force); err != nil {
+	at, spent, err := e.admit(ctx, key, item.Force)
+	if err != nil {
 		out.Status, out.NotBefore, out.Err = StatusDeferred, at, asError(err)
 		return out
+	}
+	if e.Admit != nil {
+		if err := e.Admit(ctx, key.source, key.provider, item); err != nil {
+			e.refund(key, spent)
+			out.Status, out.Reason, out.Err = StatusDeferred, ReasonAdmit, &Error{Stage: bounce.StageConnect, Temporary: true, Err: err}
+			var d *deferral
+			if errors.As(err, &d) {
+				out.NotBefore = d.until
+			}
+			return out
+		}
 	}
 	timeout := e.AttemptTimeout
 	if timeout <= 0 {
@@ -746,11 +767,20 @@ func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr net
 	}
 }
 
+// refund gives back the spent part of the path's rate that admit took
+// for an item that did not go.
+func (e *Engine) refund(key poolKey, spent time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p := e.pool(key)
+	p.rate.tat = p.rate.tat.Add(-spent)
+}
+
 // admit waits for room in the path's rate, up to RateWait. A paused path
 // returns ErrPaused, a rate with no room within RateWait ErrRateLimited,
 // both with the time worth trying again. A forced item obeys only the
 // overrides' pause and rate.
-func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time, error) {
+func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time, time.Duration, error) {
 	for {
 		e.mu.Lock()
 		p := e.pool(key)
@@ -768,16 +798,16 @@ func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time,
 		e.emit(key, ts)
 		switch {
 		case !until.IsZero():
-			return until, pausedError(until, l.binding(until, 0))
+			return until, 0, pausedError(until, l.binding(until, 0))
 		case wait == 0:
-			return time.Time{}, nil
+			return time.Time{}, spacing(rate), nil
 		case wait > RateWait:
-			return now.Add(wait), &Error{Stage: bounce.StageConnect, Temporary: true, Err: &rateError{wait: wait, override: l.binding(time.Time{}, rate)}}
+			return now.Add(wait), 0, &Error{Stage: bounce.StageConnect, Temporary: true, Err: &rateError{wait: wait, override: l.binding(time.Time{}, rate)}}
 		}
 		select {
 		case <-e.after(wait):
 		case <-ctx.Done():
-			return time.Time{}, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ctx.Err()}
+			return time.Time{}, 0, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ctx.Err()}
 		}
 	}
 }

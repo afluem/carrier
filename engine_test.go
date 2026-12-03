@@ -862,3 +862,51 @@ func TestRunClaimsAgainAtOnceWhileTheQueueIsFull(t *testing.T) {
 		t.Errorf("recorded %d of 6 items, want all without waiting for Interval while each claim came back full", recorded)
 	}
 }
+
+func TestAdmitDefersBeforeASession(t *testing.T) {
+	mx := carriertest.NewMX(t)
+	e := engine(mx, &memQueue{})
+	clk := newClock()
+	e.Now = clk.Now
+	e.Rate = func(netip.Addr, string) float64 { return 0.5 }
+	type call struct {
+		source   netip.Addr
+		provider string
+		item     string
+	}
+	var calls []call
+	until := clk.Now().Add(time.Hour)
+	hold := true
+	e.Admit = func(_ context.Context, source netip.Addr, provider string, it carrier.Item) error {
+		calls = append(calls, call{source, provider, it.ID})
+		if hold {
+			return carrier.DeferUntil(until, errors.New("budget spent"))
+		}
+		return nil
+	}
+	it := items(1, "example.com")[0]
+	out := e.Deliver(t.Context(), it)
+	if out.Status != carrier.StatusDeferred || out.Reason != carrier.ReasonAdmit || !out.NotBefore.Equal(until) || len(out.Sessions) != 0 ||
+		out.Provider != "mx.example.com" || mx.Connections() != 0 || !strings.Contains(out.Err.Error(), "budget spent") {
+		t.Fatalf("outcome %+v, connections %d; want a deferral until the hook's time, without a session", out, mx.Connections())
+	}
+	if len(calls) != 1 || calls[0] != (call{netip.Addr{}, "mx.example.com", it.ID}) {
+		t.Fatalf("calls %+v, want the path and the item", calls)
+	}
+	hold = false
+	if out := e.Deliver(t.Context(), it); out.Status != carrier.StatusDelivered {
+		t.Fatalf("outcome %+v, want the path's rate given back after the hook deferred", out)
+	}
+	if out := e.Deliver(t.Context(), it); out.Reason != carrier.ReasonRate || len(calls) != 2 {
+		t.Errorf("outcome %s, calls %d; want the rate to defer before the hook is asked", out.Reason, len(calls))
+	}
+}
+
+func TestAdmitErrorWithoutATime(t *testing.T) {
+	e := engine(carriertest.NewMX(t), &memQueue{})
+	e.Admit = func(context.Context, netip.Addr, string, carrier.Item) error { return errors.New("database is down") }
+	out := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if out.Reason != carrier.ReasonAdmit || !out.NotBefore.IsZero() || out.Status != carrier.StatusDeferred || !out.Err.Temporary {
+		t.Errorf("outcome %+v, want a temporary deferral left to the queue's backoff", out)
+	}
+}

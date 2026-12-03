@@ -83,6 +83,7 @@ JSON with the cause's message (`Error` keeps `Err` as text):
 | `paused-override` | an override pauses the path (`Override` set) |
 | `rate` | the path's rate has no room (`Override` set when an override's rate binds) |
 | `route` | `Engine.Route` failed or deferred the item |
+| `admit` | `Engine.Admit` failed or deferred the item |
 | `dns` | MX or address lookup failed, null MX, no host of the source's family |
 | `tls-policy-lookup` | `Engine.TLSPolicy` failed |
 | `tls-policy` | the enforced TLS policy names no mail host (`ErrPolicyHosts`) |
@@ -322,7 +323,14 @@ pause, ramp, override) with the same transitions and IDs, without
 waiting in real time.
 
 The limits live in the Engine's process: two Engines sending from the same
-address each apply their own. Scheduling of deferred items, retries and
+address each apply their own, so a router gives each source address one
+owner. What has to be shared between Engines (a budget per provider
+across the instance, a hold on a sending domain) goes in
+`Engine.Admit(ctx, source, provider, item)`, which the caller backs with
+its own store: the Engine asks it once the item's path is known and the
+path's own pause and rate let the item go, before any address lookup or
+session. An error defers the item with the reason `admit` and gives the
+path's rate back; `DeferUntil` sets its `NotBefore`. Nil asks nothing. Scheduling of deferred items, retries and
 expiry belong to the `Queue`, and so does a signal with `ScopeDomain`
 (Gmail naming the sending DKIM domain): `Outcome.Signal` hands it over,
 and only the queue can hold that domain's items on every path and node.

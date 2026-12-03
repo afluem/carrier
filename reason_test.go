@@ -95,6 +95,10 @@ func TestEveryOutcomeSaysWhy(t *testing.T) {
 			return ""
 		}, reason: carrier.ReasonRoute},
 		{name: "dns", domain: "example.net", reason: carrier.ReasonDNS},
+		{name: "admit", setup: func(e *carrier.Engine, _ *carriertest.Clock) string {
+			e.Admit = func(context.Context, netip.Addr, string, carrier.Item) error { return errors.New("budget spent") }
+			return ""
+		}, reason: carrier.ReasonAdmit, provider: "mx.example.com"},
 		{name: "timeout", setup: func(e *carrier.Engine, clk *carriertest.Clock) string {
 			e.AttemptTimeout = time.Nanosecond
 			e.Now = func() time.Time {
