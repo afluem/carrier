@@ -121,6 +121,16 @@ cutting after the message was sent makes it uncertain; it runs under the
 `CommandTimeout`s): with the defaults, more than 9 minutes. Otherwise
 another claim may take an item still in flight and deliver it again.
 
+A process can still stall past its lease (a long pause, a partition from
+the queue's store). To keep such a claimer from undoing a newer claim,
+`Claim` sets `Item.Claim`, a token that changes with each claim of an
+item, and the Engine hands it back to `Record`: a deferral whose token
+is not the item's current claim changes nothing, while a delivery or a
+bounce still ends the item. The token fences the queue only; the
+receiving server knows nothing of it, so a stalled claimer that wakes in
+the middle of a transaction finishes it, and only the lease bound above
+prevents that.
+
 `Run` keeps up to `Engine.Batch` (100) items in flight and claims more
 as soon as half of them are done, so a slow item or a slow `Record`
 holds only its own place; a claim that comes back short waits

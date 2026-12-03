@@ -16,6 +16,8 @@ type entry struct {
 	due     time.Time
 	claimed bool
 	done    bool
+	claims  int
+	claim   string
 }
 
 type memory struct {
@@ -41,7 +43,11 @@ func (m *memory) Claim(_ context.Context, n int) ([]carrier.Item, error) {
 		}
 		if !e.claimed && !e.done && !e.due.After(time.Now()) {
 			e.claimed = true
-			out = append(out, e.item)
+			e.claims++
+			e.claim = fmt.Sprint(e.claims)
+			it := e.item
+			it.Claim = e.claim
+			out = append(out, it)
 		}
 	}
 	return out, nil
@@ -54,7 +60,7 @@ func (m *memory) Record(_ context.Context, it carrier.Item, out carrier.Outcome)
 		if e.item.ID != it.ID {
 			continue
 		}
-		if e.done {
+		if e.done || (out.Status == carrier.StatusDeferred && it.Claim != e.claim) {
 			return nil
 		}
 		e.claimed = false
@@ -70,7 +76,7 @@ func (m *memory) expire(_ context.Context, id string) error {
 	defer m.mu.Unlock()
 	for _, e := range m.entries {
 		if e.item.ID == id {
-			e.claimed = false
+			e.claimed, e.claim = false, ""
 			return nil
 		}
 	}

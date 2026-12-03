@@ -73,7 +73,8 @@ Instructions for coding agents working on this repository.
   that changes meaning bumps `SnapshotVersion`; the deferral window and the
   GCRA arrival time are left out on purpose.
 - `queuetest/`: `Run`, the conformance suite of the `Queue` contract,
-  and `Harness` (`Expire` optional: its cases skip without it); `queuetest_test.go` runs it on an in-memory reference
+  and `Harness` (`Expire` optional: its cases, the late delivery and the
+  stale claim's deferral by `Item.Claim`, skip without it); `queuetest_test.go` runs it on an in-memory reference
   queue. A change to the contract in `Queue`'s doc changes the suite in
   the same commit.
 - `carriertest/`: the public test harness, also what the package's own

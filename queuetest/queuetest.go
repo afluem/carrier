@@ -26,7 +26,9 @@ type Harness struct {
 	// Add stores item, due now, and returns the ID the queue gave it.
 	Add func(ctx context.Context, item carrier.Item) (string, error)
 	// Expire ends the lease of a claimed item now, as its timeout would,
-	// so it can be claimed again. Nil skips the subtests that need it.
+	// so it can be claimed again. Nil skips the subtests that need it:
+	// a late delivery, and a stale claim's deferral, which also needs
+	// Item.Claim.
 	Expire func(ctx context.Context, id string) error
 }
 
@@ -36,7 +38,9 @@ type Harness struct {
 // item is never claimed again; a deferred item is claimed again from its
 // Outcome.NotBefore, not before; the same outcome recorded twice is
 // stored once; and, with Expire, a delivered outcome recorded after the
-// lease ran out ends the item, past a deferred one from the later claim.
+// lease ran out ends the item, past a deferred one from the later claim,
+// and a deferral from the earlier claim changes nothing while the later
+// one holds the item.
 func Run(t *testing.T, open func(t *testing.T) Harness) {
 	t.Run("empty", func(t *testing.T) {
 		h := open(t)
@@ -141,6 +145,29 @@ func Run(t *testing.T, open func(t *testing.T) Harness) {
 		record(t, h, again[0], deferred(time.Now().Add(-time.Minute)))
 		if got := claim(t, h, 1); len(got) != 0 {
 			t.Errorf("Claim after a late delivery and a deferral = %+v, want the delivery to end the item", got)
+		}
+	})
+	t.Run("a stale claim's deferral", func(t *testing.T) {
+		h := open(t)
+		if h.Expire == nil {
+			t.Skip("Harness.Expire is nil")
+		}
+		add(t, h, 1)
+		stale := claim(t, h, 1)[0]
+		if err := h.Expire(t.Context(), stale.ID); err != nil {
+			t.Fatal(err)
+		}
+		current := claim(t, h, 1)
+		if len(current) != 1 || current[0].Claim == "" || current[0].Claim == stale.Claim {
+			t.Fatalf("Claim after Expire = %+v, want the item again under a new Item.Claim (was %q)", current, stale.Claim)
+		}
+		record(t, h, stale, deferred(time.Now().Add(-time.Minute)))
+		if got := claim(t, h, 1); len(got) != 0 {
+			t.Fatalf("Claim after the stale claim's deferral = %+v, want the item kept by the current claim", got)
+		}
+		record(t, h, current[0], deferred(time.Now().Add(-time.Minute)))
+		if got := claim(t, h, 1); len(got) != 1 || got[0].ID != stale.ID {
+			t.Errorf("Claim after the current claim's deferral = %+v, want %s again", got, stale.ID)
 		}
 	})
 	t.Run("deferred waits for NotBefore", func(t *testing.T) {

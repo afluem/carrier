@@ -53,6 +53,12 @@ type Item struct {
 	ID      string
 	Domain  string
 	Message Message
+	// Claim is the queue's token for this claim of the item: Queue.Claim
+	// sets it, a later claim of the same item gets another, and the Engine
+	// hands it back to Record unchanged, so the queue can tell a stale
+	// claim's outcome from the current one's. Empty when the queue does
+	// not fence its claims.
+	Claim string
 	// Force sends the item through the pause and rate the Engine set on
 	// its path after a throttle signal, as a test send asks. An Override's
 	// pause, rate and connection limit still apply.
@@ -73,7 +79,10 @@ type Queue interface {
 	// idempotent: the Engine retries it after an error, so the same outcome
 	// may come twice. A delivered or bounced outcome ends the item even
 	// after its lease ran out and another claim took it, and a deferred
-	// outcome recorded after it does not bring the item back.
+	// outcome recorded after it does not bring the item back. A deferred
+	// outcome whose Item.Claim is not the item's current claim comes from
+	// an attempt whose lease ran out and changes nothing: the item may be
+	// in another claimer's hands.
 	Record(ctx context.Context, item Item, out Outcome) error
 }
 
