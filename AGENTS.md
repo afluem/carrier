@@ -20,8 +20,10 @@ Instructions for coding agents working on this repository.
   session pool: one `pool` per (`Source.Addr`, provider) with its open
   count and idle sessions, keyed again by host and address; `acquire`
   waits on the pool's `wake` channel, which `release` and `observe`
-  close. Each pool holds the path's `controller`, `rateCtl` and
-  overrides; `refresh` combines them into `limits` and reports the
+  close. Each pool holds the path's `controller` and `rateCtl`; the
+  overrides live on the Engine (`Engine.overrides`), each holding the
+  paths it names (`Override.holds`); `refresh` combines the pool's
+  controllers and the overrides that hold it into `limits` and reports the
   difference from the last `limits` seen as a `Transition`, so every
   change (a signal, a ramp step, a pause or override that ended) is
   emitted once. `admit` takes the item's rate token after the MX
@@ -38,17 +40,19 @@ Instructions for coding agents working on this repository.
   `ceiling`, `rateCeiling` and `messagesPerSession` read the Engine's
   functions, then the provider, then the defaults.
 - `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
-  `Engine.Override`, `CancelOverride`, `Overrides`, and `limits`, what a
-  path may do at one moment.
+  `Engine.Override`, `CancelOverride`, `Overrides`, `change` (applies an
+  override and emits a transition on each path it holds), and `limits`,
+  what a path may do at one moment.
 - `tlspolicy.go`: `TLSPolicy` (`Matches`, RFC 8461 patterns),
   `PolicyType`, `TLSResult` and `tlsResult`, the RFC 8460 result of one
   connection. Fetching and caching a policy belong to the caller
   (`Engine.TLSPolicy`); `deliver` filters the hosts of an enforced policy,
   `session` dials it with `TLSRequired` and sets the result, and
   `acquire` reuses only a verified session for it.
-- `snapshot.go`: `PathState`, `Engine.Snapshot` and `Restore`. A new
-  field of `controller`, `rateCtl` or `pool` that a restart must keep
-  goes into `PathState` in the same change; the deferral window and the
+- `snapshot.go`: `Snapshot` (paths and overrides), `PathState`,
+  `Engine.Snapshot` and `Restore`. A new field of `controller`,
+  `rateCtl` or `pool` that a restart must keep goes into `PathState` in
+  the same change; the deferral window and the
   GCRA arrival time are left out on purpose.
 - `queuetest/`: `Run`, the conformance suite of the `Queue` contract,
   and `Harness`; `queuetest_test.go` runs it on an in-memory reference

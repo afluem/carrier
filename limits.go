@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -98,7 +99,11 @@ func take(tat *time.Time, now time.Time, rate float64) time.Duration {
 // allow.
 type Override struct {
 	// ID is set by Engine.Override.
-	ID       string
+	ID string
+	// Source and Provider name the paths the override holds: the zero
+	// Source is every source address, an empty Provider every provider,
+	// paths first used after the override included. A Provider must be
+	// one of the Engine's providers or a path it has used.
 	Source   netip.Addr
 	Provider string
 	// Connections, when above 0, caps the path's sessions.
@@ -116,20 +121,60 @@ type Override struct {
 	Until time.Time
 }
 
-// Override applies o to its path and returns it with its ID. It refuses
-// an override without a reason, without an effect, with a rate that is
-// not a number or below MinRate, or that does not end within
-// MaxOverride.
+// ErrUnknownPath: an override names a provider that is neither one of the
+// Engine's providers nor a path it has used, so it would hold nothing.
+var ErrUnknownPath = errors.New("carrier: no such provider or path")
+
+// Override applies o to the paths it names and returns it with its ID. It
+// refuses an override without a reason, without an effect, with a rate
+// that is not a number or below MinRate, that does not end within
+// MaxOverride, or whose Provider is unknown (ErrUnknownPath).
 func (e *Engine) Override(o Override) (Override, error) {
 	if err := o.check(e.now()); err != nil {
 		return Override{}, err
 	}
+	if o.Provider != "" && !e.knownPath(o.Provider) {
+		return Override{}, fmt.Errorf("%w: %q", ErrUnknownPath, o.Provider)
+	}
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	o.ID = hex.EncodeToString(id)
-	key := poolKey{source: o.Source, provider: o.Provider}
-	e.change(key, func(p *pool) { p.overrides = append(p.overrides, o) }, o.Actor, o.ID)
+	e.change(o, func() { e.overrides = append(e.overrides, o) })
 	return o, nil
+}
+
+// knownPath reports whether provider is one of the Engine's providers or
+// the provider of a path it has used.
+func (e *Engine) knownPath(provider string) bool {
+	if _, ok := e.known(provider); ok {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for k := range e.pools {
+		if k.provider == provider {
+			return true
+		}
+	}
+	return false
+}
+
+// holds reports whether o applies to the path of key.
+func (o Override) holds(key poolKey) bool {
+	return (!o.Source.IsValid() || o.Source == key.source) && (o.Provider == "" || o.Provider == key.provider)
+}
+
+// overridesOf returns the overrides in force on the path of key, held
+// under e.mu, dropping those that ended.
+func (e *Engine) overridesOf(key poolKey, now time.Time) []Override {
+	e.overrides = slices.DeleteFunc(e.overrides, func(o Override) bool { return !o.Until.After(now) })
+	var out []Override
+	for _, o := range e.overrides {
+		if o.holds(key) {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // check returns why o cannot apply at now, or nil.
@@ -154,23 +199,18 @@ func (o Override) check(now time.Time) error {
 // CancelOverride ends the override with id before it expires.
 func (e *Engine) CancelOverride(id string) error {
 	e.mu.Lock()
-	var key poolKey
-	var actor string
-	found := false
-	for k, p := range e.pools {
-		for _, o := range p.overrides {
-			if o.ID == id {
-				key, actor, found = k, o.Actor, true
-			}
-		}
+	i := slices.IndexFunc(e.overrides, func(o Override) bool { return o.ID == id })
+	var o Override
+	if i >= 0 {
+		o = e.overrides[i]
 	}
 	e.mu.Unlock()
-	if !found {
+	if i < 0 {
 		return fmt.Errorf("carrier: no override %q", id)
 	}
-	e.change(key, func(p *pool) {
-		p.overrides = slices.DeleteFunc(p.overrides, func(o Override) bool { return o.ID == id })
-	}, actor, id)
+	e.change(o, func() {
+		e.overrides = slices.DeleteFunc(e.overrides, func(o Override) bool { return o.ID == id })
+	})
 	return nil
 }
 
@@ -180,32 +220,51 @@ func (e *Engine) Overrides() []Override {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var out []Override
-	for _, p := range e.pools {
-		for _, o := range p.overrides {
-			if o.Until.After(now) {
-				out = append(out, o)
-			}
+	for _, o := range e.overrides {
+		if o.Until.After(now) {
+			out = append(out, o)
 		}
 	}
 	slices.SortFunc(out, func(a, b Override) int { return a.Until.Compare(b.Until) })
 	return out
 }
 
-// change applies fn to the pool of key and emits the transition it made,
-// if any, as actor's through override id.
-func (e *Engine) change(key poolKey, fn func(*pool), actor, id string) {
+// change applies fn, which adds or removes o, and emits the transition
+// it made on each path o holds, as o's actor's through its id.
+func (e *Engine) change(o Override, fn func()) {
 	now := e.now()
+	type step struct {
+		key       poolKey
+		before, t Transition
+		cb, c     bool
+	}
 	e.mu.Lock()
-	p := e.pool(key)
-	_, before, changedBefore := e.refresh(p, key, now)
-	fn(p)
-	_, t, changed := e.refresh(p, key, now)
-	close(p.wake)
-	p.wake = make(chan struct{})
+	var steps []step
+	for k, p := range e.pools {
+		if o.holds(k) {
+			_, before, cb := e.refresh(p, k, now)
+			steps = append(steps, step{key: k, before: before, cb: cb})
+		}
+	}
+	fn()
+	for i := range steps {
+		p := e.pools[steps[i].key]
+		_, steps[i].t, steps[i].c = e.refresh(p, steps[i].key, now)
+		close(p.wake)
+		p.wake = make(chan struct{})
+	}
 	e.mu.Unlock()
-	e.emitIf(key, before, changedBefore)
-	t.Actor, t.Override = actor, id
-	e.emitIf(key, t, changed)
+	slices.SortFunc(steps, func(a, b step) int {
+		if c := a.key.source.Compare(b.key.source); c != 0 {
+			return c
+		}
+		return strings.Compare(a.key.provider, b.key.provider)
+	})
+	for _, s := range steps {
+		e.emitIf(s.key, s.before, s.cb)
+		s.t.Actor, s.t.Override = o.Actor, o.ID
+		e.emitIf(s.key, s.t, s.c)
+	}
 }
 
 // limits is what a path may do at one moment.
@@ -239,14 +298,13 @@ func (l limits) transition(to limits, now time.Time) (Transition, bool) {
 
 // limits combines the path's controllers with its overrides, dropping the
 // overrides that ended.
-func (p *pool) limits(now time.Time, ceiling int, rateCeiling float64) limits {
-	p.overrides = slices.DeleteFunc(p.overrides, func(o Override) bool { return !o.Until.After(now) })
+func (p *pool) limits(now time.Time, ceiling int, rateCeiling float64, overrides []Override) limits {
 	l := limits{conns: p.ctl.current(ceiling), ceiling: ceiling, ceilRat: rateCeiling}
 	_, l.rate = p.rate.current(now, rateCeiling)
 	if now.Before(p.ctl.until) {
 		l.until = p.ctl.until
 	}
-	for _, o := range p.overrides {
+	for _, o := range overrides {
 		if o.Connections > 0 {
 			l.conns = min(l.conns, o.Connections)
 		}

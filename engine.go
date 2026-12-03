@@ -202,8 +202,9 @@ type Engine struct {
 	Now      func() time.Time
 	Log      *slog.Logger
 
-	mu    sync.Mutex
-	pools map[poolKey]*pool
+	mu        sync.Mutex
+	pools     map[poolKey]*pool
+	overrides []Override
 }
 
 type poolKey struct {
@@ -212,14 +213,13 @@ type poolKey struct {
 }
 
 type pool struct {
-	open      int
-	idle      []*conn
-	wake      chan struct{}
-	ctl       controller
-	rate      rateCtl
-	overrides []Override
-	seen      limits
-	seenSet   bool
+	open    int
+	idle    []*conn
+	wake    chan struct{}
+	ctl     controller
+	rate    rateCtl
+	seen    limits
+	seenSet bool
 }
 
 // route is where the attempts of one item leave from and under which
@@ -318,7 +318,7 @@ func (e *Engine) Close() {
 func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 	out := e.deliver(ctx, item)
 	out.Signal = Classify(out.Err)
-	out.Uncertain = out.Err != nil && errors.Is(out.Err, ErrUnconfirmed)
+	out.Uncertain = errors.Is(out.Err, ErrUnconfirmed)
 	return out
 }
 
@@ -662,7 +662,7 @@ func (e *Engine) known(name string) (Provider, bool) {
 // refresh computes the limits of p, held under e.mu, and the transition
 // from the limits it last reported, if they changed.
 func (e *Engine) refresh(p *pool, key poolKey, now time.Time) (limits, Transition, bool) {
-	l := p.limits(now, e.ceiling(key), e.rateCeiling(key))
+	l := p.limits(now, e.ceiling(key), e.rateCeiling(key), e.overridesOf(key, now))
 	t, changed := p.seen.transition(l, now)
 	changed = changed && p.seenSet
 	p.seen, p.seenSet = l, true
@@ -732,12 +732,13 @@ func (e *Engine) Paths() []PathStatus {
 	for _, k := range keys {
 		e.mu.Lock()
 		p := e.pools[k]
-		l, t, changed := e.refresh(p, k, e.now())
+		now := e.now()
+		l, t, changed := e.refresh(p, k, now)
 		st := PathStatus{
 			Source: k.source, Provider: k.provider, State: l.state,
 			Limit: l.conns, Ceiling: l.ceiling, Rate: l.rate, RateCeiling: l.ceilRat,
 			Open: p.open, Idle: len(p.idle), Until: l.until, Last: p.ctl.last,
-			Overrides: slices.Clone(p.overrides),
+			Overrides: e.overridesOf(k, now),
 		}
 		e.mu.Unlock()
 		e.emitIf(k, t, changed)

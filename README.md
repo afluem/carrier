@@ -166,12 +166,17 @@ for it up to `RateWait` (1s), else comes back deferred with
 ceiling. The cut and step factors are starting values to calibrate; no
 receiver documents them.
 
-`Engine.Override` lowers a path's connections or rate, or pauses it,
-with a required reason and actor, until a time at most `MaxOverride`
-(24 hours) away; it never raises a limit. A rate must be a finite number
-of at least `MinRate`; a pause stops a path instead. `CancelOverride` ends one,
-`Overrides` lists them. These are the writes an operator or an agent
-makes.
+`Engine.Override` lowers the connections or rate of the paths it names,
+or pauses them, with a required reason and actor, until a time at most
+`MaxOverride` (24 hours) away; it never raises a limit. It names one
+path (`Source` and `Provider`), every provider of one source (no
+`Provider`), every source to one provider (no `Source`) or every path
+(neither), and holds paths first used after it too. A `Provider` must be
+one of the Engine's providers or a path it has used, else
+`ErrUnknownPath`, so a misspelled name fails instead of pausing nothing.
+A rate must be a finite number of at least `MinRate`; a pause stops a
+path instead. `CancelOverride` ends one, `Overrides` lists them. These
+are the writes an operator or an agent makes.
 
 `Engine.Paths` returns each path's state, connection limit and ceiling,
 rate and rate ceiling, open and idle sessions, pause end, last signal and
@@ -184,9 +189,10 @@ expiry belong to the `Queue`, and so does a signal with `ScopeDomain`
 (Gmail naming the sending DKIM domain): `Outcome.Signal` hands it over,
 and only the queue can hold that domain's items on every path and node.
 
-`Engine.Snapshot` returns what each path has learned (connection limit,
-pause and last signal, rate and its ramp, overrides) as `PathState`
-values that encode to JSON; `Restore` hands them to a new Engine before
+`Engine.Snapshot` returns a `Snapshot` that encodes to JSON: what each
+path has learned (connection limit, pause and last signal, rate and its
+ramp) as `PathState` values, and the overrides in force; `Restore`
+hands it to a new Engine before
 `Run`, so a restart keeps a pause and its backoff. Restore emits no
 `Transition`, clamps limits to the current ceilings, starts a rate that
 is not a finite number at its ceiling and drops every override

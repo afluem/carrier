@@ -89,8 +89,14 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("carrier: %s: %v", stage, e.Err)
 }
 
-// Unwrap returns Err.
-func (e *Error) Unwrap() error { return e.Err }
+// Unwrap returns Err; a nil *Error, such as the Err of a delivered
+// Outcome, unwraps to nil, so errors.Is(out.Err, target) is safe.
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // Errors a session returns inside an *Error.
 var (

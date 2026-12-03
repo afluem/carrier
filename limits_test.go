@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -146,12 +147,13 @@ func TestOverridePausesUntilCancelled(t *testing.T) {
 	var rec transitions
 	e := engine(mx, &memQueue{})
 	e.Now, e.OnTransition = clk.Now, rec.add
+	e.Deliver(t.Context(), items(1, "example.com")[0])
 	o, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints spike", Actor: "agent:triage", Until: clk.Now().Add(time.Hour)})
 	if err != nil || o.ID == "" {
 		t.Fatalf("Override = %+v, %v", o, err)
 	}
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
-	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(o.Until) || mx.connections() != 0 {
+	if !errors.Is(out.Err, carrier.ErrPaused) || !out.NotBefore.Equal(o.Until) || len(mx.delivered()) != 1 {
 		t.Fatalf("outcome %+v, want ErrPaused until the override ends without a connection", out)
 	}
 	if got := e.Overrides(); len(got) != 1 || got[0].ID != o.ID {
@@ -285,7 +287,7 @@ func TestForceObeysAnOverride(t *testing.T) {
 	clk := newClock()
 	e := engine(mx, &memQueue{})
 	e.Now = clk.Now
-	pause, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "complaints", Until: clk.Now().Add(time.Hour)})
+	pause, err := e.Override(carrier.Override{Pause: true, Reason: "complaints", Until: clk.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,5 +343,88 @@ func TestATinyRateCeilingWaitsAtTheFloor(t *testing.T) {
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
 	if want := clk.Now().Add(time.Minute); !errors.Is(out.Err, carrier.ErrRateLimited) || !out.NotBefore.Equal(want) {
 		t.Fatalf("second item: %v not before %s, want ErrRateLimited until %s, one message a minute", out.Err, out.NotBefore, want)
+	}
+}
+
+func TestOverrideRefusesAnUnknownProvider(t *testing.T) {
+	mx := newFakeMX(t)
+	clk := newClock()
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	until := clk.Now().Add(time.Hour)
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "x", Until: until}); !errors.Is(err, carrier.ErrUnknownPath) {
+		t.Fatalf("an override on a path not used yet: %v, want ErrUnknownPath", err)
+	}
+	if _, err := e.Override(carrier.Override{Provider: "google", Pause: true, Reason: "x", Until: until}); err != nil {
+		t.Errorf("an override on a known provider without traffic: %v", err)
+	}
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if _, err := e.Override(carrier.Override{Provider: "mx.exmaple.com", Pause: true, Reason: "x", Until: until}); !errors.Is(err, carrier.ErrUnknownPath) {
+		t.Errorf("an override on a misspelled path: %v, want ErrUnknownPath", err)
+	}
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Reason: "x", Until: until}); err != nil {
+		t.Errorf("an override on a path in use: %v", err)
+	}
+	if ps := e.Paths(); len(ps) != 1 || ps[0].Provider != "mx.example.com" {
+		t.Errorf("paths %+v, want only the path in use", ps)
+	}
+}
+
+func TestAnOverrideHoldsEveryPathItNames(t *testing.T) {
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	for _, tc := range []struct {
+		name   string
+		o      carrier.Override
+		paused map[netip.Addr]map[string]bool
+	}{
+		{"one source, every provider", carrier.Override{Source: a}, map[netip.Addr]map[string]bool{
+			a: {"example.com": true, "example.org": true}, b: {"example.com": false, "example.org": false}}},
+		{"one provider, every source", carrier.Override{Provider: "mx.example.com"}, map[netip.Addr]map[string]bool{
+			a: {"example.com": true, "example.org": false}, b: {"example.com": true, "example.org": false}}},
+		{"one path", carrier.Override{Source: b, Provider: "mx.example.com"}, map[netip.Addr]map[string]bool{
+			a: {"example.com": false, "example.org": false}, b: {"example.com": true, "example.org": false}}},
+		{"every path", carrier.Override{}, map[netip.Addr]map[string]bool{
+			a: {"example.com": true, "example.org": true}, b: {"example.com": true, "example.org": true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mx := newFakeMX(t)
+			clk := newClock()
+			var rec transitions
+			e := engine(mx, &memQueue{})
+			e.Now, e.OnTransition = clk.Now, rec.add
+			e.Resolver = resolver{
+				mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}, "example.org": {{Host: "mx.example.org.", Pref: 10}}},
+				ip: map[string][]netip.Addr{"mx.example.com": {local}, "mx.example.org": {local}},
+			}
+			from := a
+			e.Route = func(context.Context, carrier.Item) (carrier.Source, error) { return carrier.Source{Addr: from}, nil }
+			e.Deliver(t.Context(), items(1, "example.com")[0])
+			o := tc.o
+			o.Pause, o.Reason, o.Actor, o.Until = true, "x", "operator", clk.Now().Add(time.Hour)
+			o, err := e.Override(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tr := rec.all(); tc.paused[a]["example.com"] != (len(tr) == 1 && tr[0].To == carrier.StatePaused && tr[0].Override == o.ID && tr[0].Actor == "operator") {
+				t.Errorf("transitions %+v on the path in use", tr)
+			}
+			for _, src := range []netip.Addr{a, b} {
+				for _, domain := range []string{"example.com", "example.org"} {
+					from = src
+					out := e.Deliver(t.Context(), items(1, domain)[0])
+					if got := errors.Is(out.Err, carrier.ErrPaused); got != tc.paused[src][domain] {
+						t.Errorf("%s to %s: %v, want paused %v", src, domain, out.Err, tc.paused[src][domain])
+					}
+				}
+			}
+
+			next := engine(mx, &memQueue{})
+			next.Now, next.Resolver, next.Route = clk.Now, e.Resolver, e.Route
+			next.Restore(e.Snapshot())
+			from = b
+			if got := errors.Is(next.Deliver(t.Context(), items(1, "example.org")[0]).Err, carrier.ErrPaused); got != tc.paused[b]["example.org"] {
+				t.Errorf("after restore, %s to example.org paused %v, want %v", b, got, tc.paused[b]["example.org"])
+			}
+		})
 	}
 }

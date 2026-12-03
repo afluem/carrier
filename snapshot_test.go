@@ -39,7 +39,7 @@ func TestSnapshotRestoresPause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var states []carrier.PathState
+	var states carrier.Snapshot
 	if err := json.Unmarshal(raw, &states); err != nil {
 		t.Fatal(err)
 	}
@@ -72,19 +72,19 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 	clk := newClock()
 	e := engine(newFakeMX(t), &memQueue{})
 	e.Now = clk.Now
-	e.Restore([]carrier.PathState{{
-		Provider: "mx.example.com", Limit: -3, Clean: -1, Rate: -1,
+	e.Restore(carrier.Snapshot{
+		Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: -3, Clean: -1, Rate: -1}},
 		Overrides: []carrier.Override{
 			{ID: "ended", Pause: true, Reason: "x", Until: clk.Now().Add(-time.Minute)},
 			{ID: "too-long", Pause: true, Reason: "x", Until: clk.Now().Add(carrier.MaxOverride + time.Minute)},
 			{ID: "no-reason", Pause: true, Until: clk.Now().Add(time.Hour)},
 			{ID: "nan", Rate: math.NaN(), Reason: "x", Until: clk.Now().Add(time.Hour)},
 			{ID: "under-the-floor", Rate: 1e-12, Reason: "x", Until: clk.Now().Add(time.Hour)},
-			{ID: "kept", Connections: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
+			{ID: "kept", Provider: "mx.example.com", Connections: 2, Reason: "x", Until: clk.Now().Add(time.Hour)},
 		},
-	}})
+	})
 	s := e.Snapshot()
-	if len(s) != 1 || s[0].Limit != 0 || s[0].Clean != 0 || s[0].Rate != 0 || len(s[0].Overrides) != 1 || s[0].Overrides[0].ID != "kept" {
+	if len(s.Paths) != 1 || s.Paths[0].Limit != 0 || s.Paths[0].Clean != 0 || s.Paths[0].Rate != 0 || len(s.Overrides) != 1 || s.Overrides[0].ID != "kept" {
 		t.Fatalf("snapshot %+v, want negatives zeroed and only the valid override", s)
 	}
 	if p := path(t, e); p.Limit != 2 || p.State != carrier.StateRamping {
@@ -95,8 +95,8 @@ func TestRestoreDropsBadOverrides(t *testing.T) {
 func TestSnapshotOrder(t *testing.T) {
 	e := engine(newFakeMX(t), &memQueue{})
 	b, a := netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("192.0.2.1")
-	e.Restore([]carrier.PathState{{Source: b, Provider: "a"}, {Source: a, Provider: "z"}, {Source: a, Provider: "b"}})
-	s := e.Snapshot()
+	e.Restore(carrier.Snapshot{Paths: []carrier.PathState{{Source: b, Provider: "a"}, {Source: a, Provider: "z"}, {Source: a, Provider: "b"}}})
+	s := e.Snapshot().Paths
 	if len(s) != 3 || s[0].Source != a || s[0].Provider != "b" || s[1].Provider != "z" || s[2].Source != b {
 		t.Errorf("snapshot %+v, want ordered by source then provider", s)
 	}
@@ -108,7 +108,7 @@ func TestRestoreKeepsCleanCount(t *testing.T) {
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	var rec transitions
 	e.OnTransition = rec.add
-	e.Restore([]carrier.PathState{{Provider: "mx.example.com", Limit: 2, Clean: 1}})
+	e.Restore(carrier.Snapshot{Paths: []carrier.PathState{{Provider: "mx.example.com", Limit: 2, Clean: 1}}})
 	if p := path(t, e); p.Limit != 2 {
 		t.Fatalf("path %+v, want the restored limit", p)
 	}
@@ -123,7 +123,7 @@ func TestSnapshotCarriesCleanCount(t *testing.T) {
 	mx := newFakeMX(t)
 	e := engine(mx, &memQueue{})
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	if s := e.Snapshot(); len(s) != 1 || s[0].Limit != carrier.InitialConnections || s[0].Clean != 1 {
+	if s := e.Snapshot().Paths; len(s) != 1 || s[0].Limit != carrier.InitialConnections || s[0].Clean != 1 {
 		t.Errorf("snapshot %+v, want limit %d with one clean delivery", s, carrier.InitialConnections)
 	}
 }
@@ -132,7 +132,7 @@ func TestRestoreStartsANonFiniteRateAtTheCeiling(t *testing.T) {
 	for _, rate := range []float64{math.NaN(), math.Inf(1)} {
 		e := engine(newFakeMX(t), &memQueue{})
 		e.Rate = func(netip.Addr, string) float64 { return 10 }
-		e.Restore([]carrier.PathState{{Provider: "mx.example.com", Rate: rate}})
+		e.Restore(carrier.Snapshot{Paths: []carrier.PathState{{Provider: "mx.example.com", Rate: rate}}})
 		if _, err := json.Marshal(e.Snapshot()); err != nil {
 			t.Fatalf("rate %v: the snapshot does not marshal: %v", rate, err)
 		}

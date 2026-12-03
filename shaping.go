@@ -208,7 +208,8 @@ type PathStatus struct {
 	Until time.Time
 	// Last is the signal of the last decrease or pause.
 	Last Signal
-	// Overrides are the overrides in force on the path.
+	// Overrides are the overrides in force on the path, those that name
+	// every source or every provider included.
 	Overrides []Override
 }
 
