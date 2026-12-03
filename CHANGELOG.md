@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.3.0](https://github.com/afluem/carrier/compare/v0.2.0...v0.3.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* refuse non-public destination addresses
+* fence stale claims with Item.Claim
+
+### Added
+
+* cap addresses and sessions per attempt ([a39dafc](https://github.com/afluem/carrier/commit/a39dafcef964e6e75ac2c8295db4e55ec65a9a93))
+* fence stale claims with Item.Claim ([6ccbc79](https://github.com/afluem/carrier/commit/6ccbc79b0a69e0be17d339821982f513a7909088))
+* preview an override without applying it ([27838f7](https://github.com/afluem/carrier/commit/27838f7568113ad9d2c0ae8d3e8e71c213728fbe))
+* refuse non-public destination addresses ([c4ad0be](https://github.com/afluem/carrier/commit/c4ad0be34066f9fce683ca83b9c6379ebaeedd7e))
+
+
+### Fixed
+
+* cap each SMTP reply at 64 KiB ([41a2847](https://github.com/afluem/carrier/commit/41a28476a20f577e27740dd980579a734fb739a7))
+* close idle sessions past IdleTimeout in sweep ([7a651c2](https://github.com/afluem/carrier/commit/7a651c246e29816621870ffa5c76d6613dd402a8))
+* cut a path's rate once per throttle pause ([cd3a83b](https://github.com/afluem/carrier/commit/cd3a83b10db7c10780d7c31aaf672e34678c8f44))
+* let a started transaction finish on shutdown ([c48d1b0](https://github.com/afluem/carrier/commit/c48d1b0d60eccdf837a9de467cda44224f1359a3))
+* refuse a message with a bare carriage return ([cddea2b](https://github.com/afluem/carrier/commit/cddea2b40ea7e4637d4c62f7143f3c0cc85e2982))
+* send QUIT to idle sessions at once ([485e2b3](https://github.com/afluem/carrier/commit/485e2b3294fc595b92440b01e53012824ae38bad))
+* wait between Record retries on the Engine clock ([99ad060](https://github.com/afluem/carrier/commit/99ad060599c08c752110234da2c124505bd293b5))
+
 ## [0.2.0](https://github.com/afluem/carrier/compare/v0.1.0...v0.2.0) (2026-12-03)
 
 
