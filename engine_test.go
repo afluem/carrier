@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -954,4 +955,83 @@ func TestABareCRBouncesAsInvalid(t *testing.T) {
 	if out.Status != carrier.StatusBounced || out.Reason != carrier.ReasonInvalid || !errors.Is(out.Err, carrier.ErrBareCR) || mx.Count("MAIL") != 0 {
 		t.Errorf("outcome %s %s %v, %d MAIL; want bounced as invalid before MAIL", out.Status, out.Reason, out.Err, mx.Count("MAIL"))
 	}
+}
+
+func TestAnAttemptStopsAtMaxAddressesAndMaxSessions(t *testing.T) {
+	addrs := func(n int) []netip.Addr {
+		out := make([]netip.Addr, n)
+		for i := range out {
+			out[i] = netip.AddrFrom4([4]byte{192, 0, 2, byte(10 + i)})
+		}
+		return out
+	}
+	wide := func(mx *carriertest.MX, dial func(context.Context, string, string) (net.Conn, error)) *carrier.Engine {
+		return &carrier.Engine{
+			Queue: &memQueue{},
+			Resolver: carriertest.Resolver{
+				MX: map[string][]*net.MX{"example.com": {{Host: "mx1.example.com.", Pref: 10}, {Host: "mx2.example.com.", Pref: 20}, {Host: "mx3.example.com.", Pref: 30}}},
+				IP: map[string][]netip.Addr{"mx1.example.com": addrs(4), "mx2.example.com": addrs(1)},
+			},
+			Dialer:      carrier.Dialer{HELO: "o1.example.org", DialContext: dial},
+			Destination: carriertest.AnyDestination,
+		}
+	}
+	t.Run("addresses", func(t *testing.T) {
+		var mu sync.Mutex
+		var dialed []string
+		e := wide(nil, func(_ context.Context, _, addr string) (net.Conn, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			dialed = append(dialed, addr)
+			return nil, errors.New("refused")
+		})
+		out := e.Deliver(t.Context(), items(1, "example.com")[0])
+		if len(dialed) != carrier.DefaultMaxAddresses || out.Status != carrier.StatusDeferred || out.Reason != carrier.ReasonSession || len(out.Sessions) != carrier.DefaultMaxAddresses {
+			t.Errorf("dialed %v, outcome %s %s with %d sessions; want %d addresses tried, then deferred on the last session, no lookup past the limit", dialed, out.Status, out.Reason, len(out.Sessions), carrier.DefaultMaxAddresses)
+		}
+	})
+	t.Run("sessions", func(t *testing.T) {
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+			m.Reply = func(line string) string {
+				if strings.HasPrefix(line, "MAIL") {
+					return "close"
+				}
+				return ""
+			}
+		})
+		e := wide(mx, mx.Dial)
+		e.MaxAddresses = 8
+		out := e.Deliver(t.Context(), items(1, "example.com")[0])
+		if n := mx.Connections(); n != carrier.DefaultMaxSessions || out.Status != carrier.StatusDeferred || out.Reason != carrier.ReasonSession {
+			t.Errorf("%d connections, outcome %s %s; want %d sessions, then deferred", n, out.Status, out.Reason, carrier.DefaultMaxSessions)
+		}
+	})
+	t.Run("a reused session is no new session", func(t *testing.T) {
+		var drop atomic.Bool
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+			m.Reply = func(line string) string {
+				if strings.HasPrefix(line, "MAIL") && drop.Load() {
+					return "close"
+				}
+				return ""
+			}
+		})
+		e := wide(mx, mx.Dial)
+		e.MaxAddresses = 8
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+		drop.Store(true)
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+		if n := mx.Connections(); n != 1+carrier.DefaultMaxSessions {
+			t.Errorf("%d connections, want 1 and then %d new sessions after the reused one failed", n, carrier.DefaultMaxSessions)
+		}
+	})
+	t.Run("a failed greeting is no session", func(t *testing.T) {
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.Greeting = "421 4.3.2 busy" })
+		e := wide(mx, mx.Dial)
+		e.MaxAddresses = 4
+		e.Deliver(t.Context(), items(1, "example.com")[0])
+		if n := mx.Connections(); n != 4 {
+			t.Errorf("%d connections, want 4: a refused greeting does not count against MaxSessions", n)
+		}
+	})
 }

@@ -112,6 +112,15 @@ message, so the Engine does not resend it within the attempt and sets
 as any MTA does in that window (RFC 5321 section 6.1); the queue may hold
 it for a person instead. Carrier does not deliver exactly once.
 
+An attempt connects to at most `Engine.MaxAddresses` (5) mail host
+addresses and opens at most `Engine.MaxSessions` (2) new sessions that
+complete the greeting and EHLO, as Postfix's `smtp_mx_address_limit` and
+`smtp_mx_session_limit` do; past either it ends deferred with its last
+error. A connection refused or a greeting refused does not count as a
+session, and neither does a reused one. A domain that publishes dozens
+of unreachable hosts therefore holds an item for a few dial timeouts,
+not for `AttemptTimeout`.
+
 An attempt waits for a session on its path at most `Engine.AttemptTimeout`
 (5 minutes), measured from the start of `Deliver`; past it, the item is
 deferred with the reason `timeout` and no `NotBefore`, so the queue's own

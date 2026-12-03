@@ -27,6 +27,10 @@ const (
 	DefaultIdleTimeout        = 30 * time.Second
 	DefaultPathTTL            = 24 * time.Hour
 	DefaultAttemptTimeout     = 5 * time.Minute
+	// DefaultMaxAddresses and DefaultMaxSessions bound one attempt as
+	// Postfix's smtp_mx_address_limit and smtp_mx_session_limit do.
+	DefaultMaxAddresses = 5
+	DefaultMaxSessions  = 2
 	// RecordTries is how many times Once calls Queue.Record for one
 	// outcome, each within RecordTimeout, before OnRecordError.
 	RecordTries     = 3
@@ -297,6 +301,14 @@ type Engine struct {
 	// transaction (DataTimeout and a few CommandTimeouts): with the
 	// defaults, 5 + 4 minutes. 0 is DefaultAttemptTimeout.
 	AttemptTimeout time.Duration
+	// MaxAddresses is the most mail host addresses one attempt connects
+	// to, and MaxSessions the most new sessions it opens that complete
+	// the greeting and EHLO; past either, the attempt ends deferred with
+	// its last error. They keep a domain with many unreachable or
+	// failing hosts from holding an item for AttemptTimeout. 0 takes
+	// DefaultMaxAddresses and DefaultMaxSessions.
+	MaxAddresses int
+	MaxSessions  int
 	// PathTTL is how long a path stays unused before the Engine forgets
 	// what it learned, if it has no session, pause or override then; 0 is
 	// DefaultPathTTL.
@@ -593,7 +605,11 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	}
 	out.Status, out.Reason = StatusDeferred, ReasonDNS
 	out.Err = &Error{Stage: bounce.StageConnect, Temporary: true, Session: true, Err: fmt.Errorf("no mail host of %s has an %s address", item.Domain, network)}
+	tried, opened := 0, 0
 	for _, host := range hosts {
+		if tried >= e.maxAddresses() || opened >= e.maxSessions() {
+			break
+		}
 		addrs, err := e.Resolver.LookupNetIP(ctx, network, host)
 		if err != nil {
 			out.Err, out.Reason = lookupError("look up "+host, err), ReasonDNS
@@ -607,7 +623,11 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 				}
 				continue
 			}
-			final := e.attempt(ctx, item, r, host, addr, &out)
+			if tried >= e.maxAddresses() || opened >= e.maxSessions() {
+				return out
+			}
+			tried++
+			final := e.attempt(ctx, item, r, host, addr, &out, &opened)
 			if final {
 				return out
 			}
@@ -619,8 +639,9 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 // attempt sends item over one session to addr of host, recording each
 // transaction in out. final means out stands; otherwise the next address
 // is tried. A reused session that fails without a reply is replaced once
-// by a new one to the same address.
-func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, addr netip.Addr, out *Outcome) bool {
+// by a new one to the same address. opened counts the new sessions it
+// set up, for MaxSessions.
+func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, addr netip.Addr, out *Outcome, opened *int) bool {
 	key := r.key
 	out.Reason = ""
 	for fresh := false; ; fresh = true {
@@ -634,6 +655,9 @@ func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, a
 			return ctx.Err() != nil
 		}
 		l := c.log
+		if !l.Reused {
+			*opened++
+		}
 		res, err := c.s.Send(ctx, item.Message)
 		c.uses++
 		l.Took = e.now().Sub(l.Started)
@@ -1261,6 +1285,20 @@ func (e *Engine) interval() time.Duration {
 		return e.Interval
 	}
 	return DefaultInterval
+}
+
+func (e *Engine) maxAddresses() int {
+	if e.MaxAddresses > 0 {
+		return e.MaxAddresses
+	}
+	return DefaultMaxAddresses
+}
+
+func (e *Engine) maxSessions() int {
+	if e.MaxSessions > 0 {
+		return e.MaxSessions
+	}
+	return DefaultMaxSessions
 }
 
 func (e *Engine) idleTimeout() time.Duration {

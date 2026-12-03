@@ -21,7 +21,9 @@ Instructions for coding agents working on this repository.
   and `ErrDestination`; `deliver` checks each address before
   `attempt`, so a refused one opens no session and feeds no controller.
 - `engine.go`: `Engine` (`Run`, a rolling claim that counts the items in
-  flight with a semaphore; `Once`; `Deliver`; `Close`; `handle` delivers
+  flight with a semaphore; `Once`; `Deliver`, whose `deliver` stops at
+  `MaxAddresses` tried and `MaxSessions` opened, counted by `attempt`
+  for new sessions only; `Close`; `handle` delivers
   and calls `record`, which retries `Queue.Record`, then
   `OnRecordError`), `Queue`,
   `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`, and the
