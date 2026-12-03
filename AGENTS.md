@@ -62,7 +62,9 @@ Instructions for coding agents working on this repository.
   `acquire` reuses only a verified session for it.
 - `snapshot.go`: `Snapshot` (version, time, paths and overrides),
   `PathState`, `RestoreNote`, `MaxSignalPause`, `Engine.Snapshot` and
-  `Restore`, which sets each path's last seen limits as of
+  `SnapshotSource` (one source's paths and overrides, for a handover),
+  `Restore` (merges into a running Engine: replaces the paths it names,
+  adds overrides, keeps one in force with the same ID or `Key`), which sets each path's last seen limits as of
   `Snapshot.At` (`pool.seen`, `pool.held`) so its first `refresh` emits
   what changed while the node was down. A new field of `controller`, `rateCtl` or `pool` that a
   restart must keep goes into `PathState` in the same change, and a field

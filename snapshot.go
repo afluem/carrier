@@ -90,12 +90,26 @@ type PathState struct {
 // ordered by end, for the caller to store; OnTransition is a moment worth storing it. Restore hands it
 // to an Engine after a restart.
 func (e *Engine) Snapshot() Snapshot {
+	return e.snapshot(func(netip.Addr) bool { return true })
+}
+
+// SnapshotSource is Snapshot of the paths that leave from source and of
+// the overrides that name it (not those of every source), for a source
+// that moves to another Engine.
+func (e *Engine) SnapshotSource(source netip.Addr) Snapshot {
+	return e.snapshot(func(a netip.Addr) bool { return a == source })
+}
+
+func (e *Engine) snapshot(keep func(netip.Addr) bool) Snapshot {
 	e.sweep(true)
-	overrides := e.Overrides()
+	overrides := slices.DeleteFunc(e.Overrides(), func(o Override) bool { return !keep(o.Source) })
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]PathState, 0, len(e.pools))
 	for k, p := range e.pools {
+		if !keep(k.source) {
+			continue
+		}
 		out = append(out, PathState{
 			Source: k.source, Provider: k.provider,
 			Limit: p.ctl.limit, Clean: p.ctl.clean, Until: p.ctl.until, Last: p.ctl.last,
@@ -123,7 +137,9 @@ func (e *Engine) Snapshot() Snapshot {
 // ceilings when used. With s.At set and not after now, Restore emits
 // the Transitions between At and now, as if the Engine had run: a pause
 // that ended, an override that expired, a step of the rate; without At
-// it emits none. Restore belongs before Run.
+// it emits none. Restore may run while the Engine runs: it replaces the
+// state of each path in s and leaves the others, and adds the overrides
+// of s to those in force, keeping one in force with the same ID or Key.
 func (e *Engine) Restore(s Snapshot) ([]RestoreNote, error) {
 	if s.Version != SnapshotVersion {
 		return nil, fmt.Errorf("%w %d, want %d", ErrSnapshotVersion, s.Version, SnapshotVersion)
@@ -134,12 +150,25 @@ func (e *Engine) Restore(s Snapshot) ([]RestoreNote, error) {
 	note := func(kind NoteKind, src netip.Addr, provider, override, reason string) {
 		notes = append(notes, RestoreNote{Kind: kind, Source: src, Provider: provider, Override: override, Reason: reason})
 	}
-	keys := map[string]bool{}
+	e.omu.Lock()
+	defer e.omu.Unlock()
+	e.mu.Lock()
+	keys, ids := map[string]bool{}, map[string]bool{}
+	for _, o := range e.overrides {
+		keys[o.Key], ids[o.ID] = o.Key != "", true
+	}
+	e.mu.Unlock()
 	var then []Override
 	kept := slices.DeleteFunc(slices.Clone(s.Overrides), func(o Override) bool {
 		err := o.check(now)
+		if ids[o.ID] {
+			if err == nil {
+				then = append(then, o)
+			}
+			return true
+		}
 		if err == nil && keys[o.Key] {
-			err = fmt.Errorf("carrier: the key %q of an earlier override", o.Key)
+			err = fmt.Errorf("carrier: the key %q of an earlier override or one in force", o.Key)
 		}
 		ended := replay && !o.Until.After(now) && o.check(s.At) == nil
 		if err == nil || ended {
@@ -151,7 +180,7 @@ func (e *Engine) Restore(s Snapshot) ([]RestoreNote, error) {
 			}
 			return true
 		}
-		keys[o.Key] = o.Key != ""
+		keys[o.Key], ids[o.ID] = o.Key != "", true
 		return false
 	})
 	type step struct {
@@ -160,7 +189,7 @@ func (e *Engine) Restore(s Snapshot) ([]RestoreNote, error) {
 	}
 	var steps []step
 	e.mu.Lock()
-	e.overrides = kept
+	e.overrides = append(e.overrides, kept...)
 	for _, st := range s.Paths {
 		key := poolKey{source: st.Source, provider: st.Provider}
 		p := e.pool(key)

@@ -3,6 +3,7 @@ package carrier_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/netip"
 	"slices"
@@ -299,5 +300,88 @@ func TestRestoreFromTheFutureDoesNotRampTheRate(t *testing.T) {
 	}})
 	if p := path(t, e); !near(p.Rate, 1) {
 		t.Errorf("rate %v, want 1: a snapshot taken after now must not step the rate", p.Rate)
+	}
+}
+
+func TestSnapshotSourceKeepsOneSource(t *testing.T) {
+	clk := newClock()
+	e := engine(carriertest.NewMX(t), &memQueue{})
+	e.Now = clk.Now
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	until := clk.Now().Add(time.Hour)
+	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{
+		{Source: a, Provider: "google", Limit: 2},
+		{Source: a, Provider: "yahoo", Limit: 3},
+		{Source: b, Provider: "google", Limit: 4},
+	}, Overrides: []carrier.Override{
+		{ID: "on-a", Source: a, Provider: "google", Pause: true, Actor: "operator", Reason: "x", Until: until},
+		{ID: "on-b", Source: b, Provider: "google", Pause: true, Actor: "operator", Reason: "x", Until: until},
+		{ID: "on-all", Provider: "google", Connections: 1, Actor: "operator", Reason: "x", Until: until},
+	}})
+	s := e.SnapshotSource(a)
+	var paths, ids []string
+	for _, p := range s.Paths {
+		paths = append(paths, fmt.Sprintf("%s %s %d", p.Source, p.Provider, p.Limit))
+	}
+	for _, o := range s.Overrides {
+		ids = append(ids, o.ID)
+	}
+	if want := []string{"192.0.2.1 google 2", "192.0.2.1 yahoo 3"}; !slices.Equal(paths, want) || !slices.Equal(ids, []string{"on-a"}) ||
+		s.Version != carrier.SnapshotVersion || !s.At.Equal(clk.Now()) {
+		t.Errorf("snapshot paths %q, overrides %q, at %s; want the source's paths and overrides, at now", paths, ids, s.At)
+	}
+	if all := e.Snapshot(); len(all.Paths) != 3 || len(all.Overrides) != 3 {
+		t.Errorf("snapshot %+v, want every path and override", all)
+	}
+}
+
+func TestRestoreIntoARunningEngine(t *testing.T) {
+	clk := newClock()
+	e := engine(carriertest.NewMX(t), &memQueue{})
+	e.Now = clk.Now
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	held, err := e.Override(carrier.Override{Key: "k", Provider: "google", Connections: 2, Actor: "sync", Reason: "x", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr("192.0.2.1")
+	moved := carrier.Override{ID: "moved", Source: a, Provider: "google", Pause: true, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)}
+	clash := held
+	clash.ID = "other"
+	notes := mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{
+		{Source: a, Provider: "google", Limit: 1, Until: clk.Now().Add(10 * time.Minute), Last: carrier.Signal{Class: carrier.ClassThrottle}},
+	}, Overrides: []carrier.Override{held, moved, clash, moved}})
+	if len(notes) != 1 || notes[0].Override != "other" || !strings.Contains(notes[0].Reason, "in force") {
+		t.Errorf("notes %+v, want only the clashing key dropped", notes)
+	}
+	var ids []string
+	for _, o := range e.Overrides() {
+		ids = append(ids, o.ID)
+	}
+	slices.Sort(ids)
+	if want := []string{held.ID, "moved"}; !slices.Equal(ids, want) {
+		t.Errorf("overrides %q, want %q: the one in force kept and the moved one added", ids, want)
+	}
+	paths := e.Paths()
+	if len(paths) != 2 || paths[0].Source.IsValid() || paths[0].Idle != 1 || paths[1].Source != a || paths[1].State != carrier.StatePaused {
+		t.Errorf("paths %+v, want the live path untouched with its session and the moved one paused", paths)
+	}
+}
+
+func TestRestoreCountsAnOverrideInForceAsHolding(t *testing.T) {
+	clk := newClock()
+	var rec carriertest.Recorder
+	e := engine(carriertest.NewMX(t), &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.Add
+	held, err := e.Override(carrier.Override{Provider: "google", Connections: 1, Actor: "sync", Reason: "x", Until: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, At: clk.Now().Add(-time.Minute), Paths: []carrier.PathState{
+		{Source: netip.MustParseAddr("192.0.2.1"), Provider: "google", Limit: 5},
+	}, Overrides: []carrier.Override{held}})
+	e.Paths()
+	if tr := rec.All(); len(tr) != 0 {
+		t.Errorf("transitions %+v, want none: the override in force held the path before and after", tr)
 	}
 }
