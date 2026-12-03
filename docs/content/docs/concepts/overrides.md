@@ -38,7 +38,9 @@ binds them (`LimitBy`, `RateBy`), the restrictions that stay (a signal's
 pause in `SignalUntil`, other overrides) and when `o` ends. They are the
 state the Engine would apply, not a forecast of deliveries; a path first
 used later is not listed, though `o` would hold it. An agent can show
-the preview to a person and apply the same `o` on approval.
+the preview to a person and apply the same `o` on approval. A concurrent
+`Override`, `CancelOverride` or `SetOverrides` lands wholly before or
+after a preview, never in the middle of one.
 
 ## Path state
 

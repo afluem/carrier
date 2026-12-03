@@ -1067,3 +1067,61 @@ func TestRecordRetriesWaitOnTheEngineClock(t *testing.T) {
 		t.Errorf("took %v of real time for %d tries, want the retries paced by the Engine clock", took, q.tries)
 	}
 }
+
+func TestCloseQuitsSessionsAtOnce(t *testing.T) {
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
+			if strings.HasPrefix(line, "QUIT") {
+				return "hang"
+			}
+			if line == "." {
+				time.Sleep(100 * time.Millisecond)
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Dialer.CommandTimeout = 500 * time.Millisecond
+	e.Connections = func(netip.Addr, string) int { return 4 }
+	var wg sync.WaitGroup
+	for _, it := range items(4, "example.com") {
+		wg.Go(func() { e.Deliver(t.Context(), it) })
+	}
+	wg.Wait()
+	if p := e.Paths(); len(p) != 1 || p[0].Idle != 4 {
+		t.Fatalf("paths %+v, want 4 idle sessions", p)
+	}
+	start := time.Now()
+	e.Close()
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Close took %s for 4 sessions that never answer QUIT, want one CommandTimeout of 500ms", took)
+	}
+	if n := mx.Count("QUIT"); n != 4 {
+		t.Errorf("%d QUIT when Close returned, want 4", n)
+	}
+}
+
+func TestPathsDoesNotWaitForQuit(t *testing.T) {
+	clk := newClock()
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
+			if strings.HasPrefix(line, "QUIT") {
+				return "hang"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Now = clk.Now
+	e.Dialer.CommandTimeout = 2 * time.Second
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	clk.Add(carrier.DefaultIdleTimeout)
+	start := time.Now()
+	p := e.Paths()
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("Paths took %s closing an idle session whose server never answers QUIT, want no wait", took)
+	}
+	if len(p) != 1 || p[0].Open != 0 {
+		t.Errorf("paths %+v, want the idle session closed", p)
+	}
+}

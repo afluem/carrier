@@ -56,14 +56,17 @@ that allows it; tests on 127.0.0.1 pass `carriertest.AnyDestination`.
   `IdleTimeout` (30s) between them; an idle session past it is closed
   with QUIT on its path's next use or at the next sweep (`Run` once a
   minute, `Paths` and `Snapshot` on each call), whichever comes first,
-  so a path used once holds no socket. A refused message (at DATA or
+  so a path used once holds no socket. A sweep sends those QUITs in the
+  background, so `Paths` and `Snapshot` never wait on a server. A refused message (at DATA or
   after it) closes its session; a reused session that the server dropped
   is replaced once.
 - Each path, a `Source.Addr` and a provider, opens at most its adaptive
   limit of sessions; a full pool closes an idle session to another host
   before opening one.
-- `Run` ends with `Close`, which sends QUIT on every idle session and on
-  each session in use as its delivery ends, without waiting for it. A
+- `Run` ends with `Close`, which sends QUIT on every idle session at
+  once and returns when they are closed, within one `CommandTimeout`
+  even when no server answers; each session in use ends as its delivery
+  ends, and `Close` does not wait for it. A
   `Deliver` after `Close` (a direct send during shutdown) still
   delivers, but keeps no session; a new `Run` keeps them again.
 - `Item.Force` sends an item through the pause and rate the Engine set on

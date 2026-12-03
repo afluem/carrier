@@ -40,7 +40,9 @@ Instructions for coding agents working on this repository.
   difference from the last `limits` seen as a `Transition`, so every
   change (a signal, a ramp step, a pause or override that ended) is
   emitted once. `sweep` closes idle sessions past `IdleTimeout` (as
-  `acquire` does on use), then forgets a path unused for `PathTTL` with no
+  `acquire` does on use) through `quit`, in the background, so `Paths`
+  and `Snapshot` never wait on a server; `Close` waits for `quit`, one
+  `CommandTimeout` for all its sessions. `sweep` then forgets a path unused for `PathTTL` with no
   session, pause or override (`pool.used`, set by `pool`), emitting
   `path-pruned`; `Run`, `Paths` and `Snapshot` call it. `admit` takes the item's rate token (and returns what it spent, which `refund` gives back when `Engine.Admit` defers) after the MX
   lookup, which names the provider, and before any address lookup or
@@ -57,7 +59,7 @@ Instructions for coding agents working on this repository.
   functions, then the provider, then the defaults.
 - `limits.go`: `rateCtl` (cut and ramp; `observe` cuts once per signal
   pause, skipping a throttle that arrives while `ctl.until` is ahead), `take` (GCRA), `Override`,
-  `Engine.Override`, `PreviewOverride` (the same checks, then `status`
+  `Engine.Override`, `PreviewOverride` (under `omu`, like a write; the same checks, then `status`
   of a copy of each pool under the overrides with `o` swapped in; it
   never calls `refresh`, `emit` or `newID`), `SetOverrides` (reconciles keyed overrides to the
   caller's list, all or none, cancelling as its actor),

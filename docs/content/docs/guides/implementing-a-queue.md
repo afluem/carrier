@@ -65,7 +65,8 @@ hold that domain's items on every path and node.
 ## Shutdown
 
 When ctx ends, `Run` stops claiming, waits for the items in flight to be
-recorded, then closes the sessions. Ending ctx stops an item still
+recorded, then closes the idle sessions, all at once, within one
+`CommandTimeout` (30s). Ending ctx stops an item still
 waiting (for its rate, a session, `Admit`) as `canceled`, but a
 transaction whose `DATA` the server answered runs to its reply under
 `DataTimeout` (2 minutes): cutting it would leave a message the server

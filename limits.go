@@ -161,8 +161,12 @@ const PreviewID = "preview"
 // which limits bind and until when (LimitBy, RateBy, Until,
 // OverrideUntil), which restrictions stay (a signal pause, other
 // overrides) and when o ends; they forecast no delivery. A path first
-// used after the preview is not in it, though o would hold it.
+// used after the preview is not in it, though o would hold it. A
+// concurrent Override, CancelOverride or SetOverrides lands wholly before
+// or after a preview, never in the middle of one.
 func (e *Engine) PreviewOverride(o Override) ([]PathStatus, error) {
+	e.omu.Lock()
+	defer e.omu.Unlock()
 	if err := e.admissible(o); err != nil {
 		return nil, err
 	}

@@ -779,3 +779,43 @@ func TestPreviewOverrideChangesNothing(t *testing.T) {
 		t.Errorf("preview %+v, want the signal's pause shown as still in force", got)
 	}
 }
+
+func TestPreviewOverrideSeesOneStateOfTheOverrides(t *testing.T) {
+	clk := newClock()
+	e := engine(carriertest.NewMX(t), &memQueue{})
+	e.Now = clk.Now
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	keyed := func(n int) carrier.Override {
+		return carrier.Override{Key: "k", Provider: "mx.example.com", Connections: n, Actor: "operator", Reason: "x", Until: clk.Now().Add(time.Hour)}
+	}
+	if _, err := e.Override(keyed(1)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer close(done)
+		for range 2000 {
+			cur := e.Overrides()
+			if len(cur) == 1 {
+				_ = e.CancelOverride(cur[0].ID, "operator", "x")
+			}
+			_, _ = e.Override(keyed(1))
+		}
+	})
+	for {
+		select {
+		case <-done:
+			wg.Wait()
+			return
+		default:
+		}
+		got, err := e.PreviewOverride(keyed(2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || len(got[0].Overrides) != 1 || got[0].Limit != 2 {
+			t.Fatalf("preview %+v, want only the previewed override under the key", got)
+		}
+	}
+}

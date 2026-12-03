@@ -511,8 +511,9 @@ func (e *Engine) record(ctx context.Context, it Item, out Outcome) {
 	}
 }
 
-// Close ends every idle session with QUIT, and each session in use when
-// its delivery ends; it does not wait for those. After Close, a Deliver
+// Close ends every idle session with QUIT, at once, and returns when they
+// are closed, within one CommandTimeout; each session in use ends when
+// its delivery ends, and Close does not wait for those. After Close, a Deliver
 // still opens sessions but keeps none for reuse, until Run.
 func (e *Engine) Close() {
 	e.mu.Lock()
@@ -524,9 +525,18 @@ func (e *Engine) Close() {
 		p.idle = nil
 	}
 	e.mu.Unlock()
-	for _, c := range idle {
-		_ = c.s.Close()
+	quit(idle)()
+}
+
+// quit ends each session with QUIT at once, each within its
+// CommandTimeout, and returns a wait for them all, so many sessions to a
+// server that never answers take one timeout, not one each.
+func quit(cs []*conn) (wait func()) {
+	var wg sync.WaitGroup
+	for _, c := range cs {
+		wg.Go(func() { _ = c.s.Close() })
 	}
+	return wg.Wait
 }
 
 // Deliver makes one attempt at item: its Source from Route, the mail
@@ -1201,9 +1211,7 @@ func (e *Engine) sweep(always bool) {
 		}
 	}
 	e.mu.Unlock()
-	for _, c := range stale {
-		_ = c.s.Close()
-	}
+	quit(stale)
 	for _, g := range out {
 		e.emit(g.key, g.ts)
 	}
