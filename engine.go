@@ -940,14 +940,17 @@ func (e *Engine) refresh(p *pool, key poolKey, now time.Time) (limits, []Transit
 }
 
 // observe feeds the result of a transaction or a failed connection to the
-// path's controllers and wakes the sessions waiting for it.
+// path's controllers and wakes the sessions waiting for it. A throttle
+// signal cuts the rate once per pause: the replies of sessions that were
+// in flight when the pause began report the same event, not a new one.
 func (e *Engine) observe(key poolKey, delivered bool, err *Error) {
 	e.mu.Lock()
 	p := e.pool(key)
 	now := e.now()
 	_, before := e.refresh(p, key, now)
+	paused := now.Before(p.ctl.until)
 	sig := p.ctl.observe(now, e.ceiling(key), delivered, err)
-	if sig.Class == ClassThrottle {
+	if sig.Class == ClassThrottle && !paused {
 		p.rate.cut(now, p.ctl.until, e.rateCeiling(key))
 	}
 	l, ts := e.refresh(p, key, now)

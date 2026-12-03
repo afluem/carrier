@@ -295,7 +295,10 @@ queue does not stack its own backoff on top. A path can also have a message rate
 none by default): a GCRA bucket with a burst of one second. An item waits
 for it up to `RateWait` (1s), else comes back deferred with
 `ErrRateLimited` and `NotBefore`. A throttle signal halves the rate
-(`RateCut`, floor `MinRate`, one a minute), and each clean `RampInterval`
+(`RateCut`, floor `MinRate`, one a minute) once per pause: the replies
+of sessions already in flight when the pause began report the same
+event and extend the pause without cutting again, so four sessions
+throttled at once leave half the rate, not a sixteenth. Each clean `RampInterval`
 (5 minutes) after the pause raises it by `RateStep` (x1.25) back to the
 ceiling. The cut and step factors are starting values to calibrate; no
 receiver documents them.

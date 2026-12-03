@@ -673,3 +673,43 @@ func TestWaitsForASessionAndForIntervalFollowTheClock(t *testing.T) {
 		}
 	})
 }
+
+func TestConcurrentThrottlesCutTheRateOnce(t *testing.T) {
+	clk := newClock()
+	var hold atomic.Bool
+	hold.Store(true)
+	gate := make(chan struct{})
+	var arrived sync.WaitGroup
+	arrived.Add(4)
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") {
+				if hold.Load() {
+					arrived.Done()
+					<-gate
+				}
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	})
+	e := engine(mx, &memQueue{})
+	e.Clock = clk
+	e.Rate = func(netip.Addr, string) float64 { return 100 }
+	var wg sync.WaitGroup
+	for _, it := range items(4, "example.com") {
+		wg.Go(func() { e.Deliver(t.Context(), it) })
+	}
+	arrived.Wait()
+	hold.Store(false)
+	close(gate)
+	wg.Wait()
+	if p := path(t, e); p.Rate != 50 || p.State != carrier.StatePaused {
+		t.Fatalf("rate %v state %s after four replies to one throttle, want one cut to 50 and a pause", p.Rate, p.State)
+	}
+	clk.Add(11 * time.Minute)
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if p := path(t, e); p.Rate != 25 {
+		t.Errorf("rate %v after a throttle past the pause, want a second cut to 25", p.Rate)
+	}
+}

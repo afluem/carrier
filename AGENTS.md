@@ -50,7 +50,8 @@ Instructions for coding agents working on this repository.
   `Engine.provider` picks the path's provider after `MailHosts`;
   `ceiling`, `rateCeiling` and `messagesPerSession` read the Engine's
   functions, then the provider, then the defaults.
-- `limits.go`: `rateCtl` (cut and ramp), `take` (GCRA), `Override`,
+- `limits.go`: `rateCtl` (cut and ramp; `observe` cuts once per signal
+  pause, skipping a throttle that arrives while `ctl.until` is ahead), `take` (GCRA), `Override`,
   `Engine.Override`, `SetOverrides` (reconciles keyed overrides to the
   caller's list, all or none, cancelling as its actor),
   `CancelOverride` (with the canceller's actor and reason), `Overrides`, `set`
