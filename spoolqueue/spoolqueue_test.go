@@ -371,31 +371,81 @@ func TestClaimHandsOutTheOldestDueFirst(t *testing.T) {
 	}
 }
 
-func TestAClaimWhoseBodyIsMissingFailsAndFreesTheRest(t *testing.T) {
+func TestAnUnreadableItemDoesNotHoldTheOthers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(t *testing.T, path string)
+		left   int
+		files  []string
+	}{
+		{"missing", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}, 1, nil},
+		{"no state line", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, 1, []string{ext + badExt}},
+		{"not a file", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, 2, []string{ext}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			clk := newClock()
+			q := open(t, dir)
+			q.Now = clk.now
+			a := add(t, q, item("example.com"))
+			clk.add(time.Second)
+			b := add(t, q, item("example.net"))
+			tc.damage(t, filepath.Join(dir, a.ID+ext))
+			for i := range 2 {
+				got, err := q.Claim(t.Context(), 2)
+				if (i == 0 || tc.left == 2) && (err == nil || !strings.Contains(err.Error(), a.ID)) {
+					t.Errorf("Claim error = %v, want one naming %s", err, a.ID)
+				}
+				if len(got) != 1 || got[0].ID != b.ID || string(got[0].Message.Raw) == "" {
+					t.Fatalf("Claim = %+v, want %s with its body past the unreadable item", got, b.ID)
+				}
+				record(t, q, got[0], carrier.Outcome{Status: carrier.StatusDeferred, NotBefore: clk.now()})
+			}
+			if q.Len() != tc.left {
+				t.Errorf("Len = %d, want %d", q.Len(), tc.left)
+			}
+			for _, suffix := range tc.files {
+				if _, err := os.Stat(filepath.Join(dir, a.ID+suffix)); err != nil {
+					t.Errorf("%s%s: %v", a.ID, suffix, err)
+				}
+			}
+		})
+	}
+}
+
+func TestADeferralRecordedTwiceCountsOnce(t *testing.T) {
 	dir := t.TempDir()
-	clk := newClock()
 	q := open(t, dir)
-	q.Now = clk.now
-	a := add(t, q, item("example.com"))
-	clk.add(time.Second)
-	b := add(t, q, item("example.net"))
-	body, err := os.ReadFile(filepath.Join(dir, a.ID+ext))
-	if err != nil {
+	var calls atomic.Int32
+	q.OnRecord = func(carrier.Item, carrier.Outcome) { calls.Add(1) }
+	add(t, q, item("example.com"))
+	it := claim(t, q, 1)[0]
+	out := carrier.Outcome{Status: carrier.StatusDeferred, NotBefore: time.Now().Add(time.Hour)}
+	record(t, q, it, out)
+	record(t, q, it, out)
+	if err := q.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, a.ID+ext)); err != nil {
-		t.Fatal(err)
-	}
-	got, err := q.Claim(t.Context(), 2)
-	if err == nil || len(got) != 0 {
-		t.Fatalf("Claim = %+v, %v; want an error and no item", got, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, a.ID+ext), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	again := claim(t, q, 2)
-	if len(again) != 2 || again[1].ID != b.ID {
-		t.Errorf("claimed %+v once the body is back, want both items free again", again)
+	reopened := open(t, dir)
+	for _, e := range reopened.items {
+		if e.meta.Attempts != 1 || calls.Load() != 1 {
+			t.Errorf("attempts %d, OnRecord ran %d times; want the repeated deferral stored once", e.meta.Attempts, calls.Load())
+		}
 	}
 }
 

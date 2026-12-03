@@ -35,6 +35,10 @@ err = e.Run(ctx)
 - `Open` removes the temporary files of a write a crash interrupted and
   renames an unreadable item file with the suffix `.corrupt`, out of the
   queue.
+- `Claim` hands out the items it can read and names the others in its
+  error: a file gone since `Open` takes its item out of the queue, a file
+  without a state line becomes `.corrupt`, and any other read error frees
+  the item for a later claim.
 
 One process owns a spool: a second `Open` of the directory returns
 `ErrLocked`. Run one spool per node; carrier's limits are per process

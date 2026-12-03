@@ -54,7 +54,9 @@ would send items back to the queue and claim them again in a loop.
 
 `Run` and `Once` call `Record` up to `RecordTries` (3) times for an
 outcome, each within `RecordTimeout` (10s), so `Record` must be
-idempotent: the same outcome may arrive twice. A delivered or bounced
+idempotent: the same outcome may arrive twice, such as after a commit
+whose reply was lost, and a deferral stored once counts one attempt. A
+delivered or bounced
 outcome ends the item even when it arrives after the lease ran out and
 another claim took the item, and a deferral recorded after it does not
 bring the item back. When every try fails, `Engine.OnRecordError`

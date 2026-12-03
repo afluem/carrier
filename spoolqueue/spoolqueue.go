@@ -244,7 +244,11 @@ func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) 
 
 // Claim hands out up to max due items, oldest due first, each under a new
 // Item.Claim and with its body read from disk, skipping a domain with
-// PerDomain items in flight.
+// PerDomain items in flight. An item whose file cannot be read is left
+// out and named in the error, which comes with the items that could be:
+// a missing file takes the item out of the queue, a file without a state
+// line is renamed with the suffix ".corrupt", and any other error frees
+// the item for a later Claim.
 func (q *Queue) Claim(_ context.Context, max int) ([]carrier.Item, error) {
 	q.mu.Lock()
 	now := q.now()
@@ -283,33 +287,58 @@ func (q *Queue) Claim(_ context.Context, max int) ([]carrier.Item, error) {
 		})
 	}
 	q.mu.Unlock()
-	for i := range out {
-		raw, err := q.readRaw(out[i].ID)
+	kept := out[:0]
+	var errs []error
+	for _, it := range out {
+		raw, err := q.readRaw(it.ID)
 		if err != nil {
-			q.release(out[i:])
-			return out[:i], fmt.Errorf("spoolqueue: claim %s: %w", out[i].ID, err)
+			errs = append(errs, q.unreadable(it, err))
+			continue
 		}
-		out[i].Message.Raw = raw
+		it.Message.Raw = raw
+		kept = append(kept, it)
 	}
-	return out, nil
+	return kept, errors.Join(errs...)
 }
 
-func (q *Queue) release(items []carrier.Item) {
+// unreadable takes item, whose file could not be read, out of its claim:
+// a missing file leaves the queue, a file without a state line is
+// renamed with the suffix ".corrupt" and leaves it, and any other error
+// frees the item for a later Claim.
+func (q *Queue) unreadable(it carrier.Item, err error) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, it := range items {
-		if e, ok := q.items[it.ID]; ok && strconv.Itoa(e.claims) == it.Claim {
-			e.until = time.Time{}
-		}
+	e, ok := q.items[it.ID]
+	if !ok || strconv.Itoa(e.claims) != it.Claim {
+		return nil
 	}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		e.gone = true
+		delete(q.items, it.ID)
+		return fmt.Errorf("spoolqueue: claim %s: the file is gone, the item leaves the queue: %w", it.ID, err)
+	case errors.Is(err, errNoStateLine):
+		if rerr := os.Rename(q.path(it.ID+ext), q.path(it.ID+ext+badExt)); rerr != nil {
+			e.until = time.Time{}
+			return fmt.Errorf("spoolqueue: claim %s: %w; %w", it.ID, err, rerr)
+		}
+		e.gone = true
+		delete(q.items, it.ID)
+		return fmt.Errorf("spoolqueue: claim %s: renamed %s%s: %w", it.ID, ext, badExt, err)
+	}
+	e.until = time.Time{}
+	return fmt.Errorf("spoolqueue: claim %s: %w", it.ID, err)
 }
+
+var errNoStateLine = errors.New("no state line")
 
 // Record stores out for item on disk: a delivery or a bounce removes the
 // item's files; a deferral makes it due again at Outcome.NotBefore, else
 // after Backoff, or bounces it with carrier.ReasonExpired once it is older
-// than GiveUpAfter. A deferral under a claim the item no longer has
-// changes nothing, and an outcome for an item no longer queued is
-// ignored, so the same outcome may arrive twice.
+// than GiveUpAfter. A deferral under a claim the item no longer has, or
+// under one whose deferral is already stored, changes nothing, and an
+// outcome for an item no longer queued is ignored, so the same outcome
+// may arrive twice.
 func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome) error {
 	q.mu.Lock()
 	e, ok := q.items[item.ID]
@@ -320,7 +349,7 @@ func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome
 	e.io.Lock()
 	defer e.io.Unlock()
 	q.mu.Lock()
-	if e.gone || out.Status == carrier.StatusDeferred && item.Claim != strconv.Itoa(e.claims) {
+	if e.gone || out.Status == carrier.StatusDeferred && (item.Claim != strconv.Itoa(e.claims) || e.until.IsZero()) {
 		q.mu.Unlock()
 		return nil
 	}
@@ -387,7 +416,7 @@ func (q *Queue) readRaw(id string) ([]byte, error) {
 	}
 	_, raw, ok := bytes.Cut(b, []byte("\n"))
 	if !ok {
-		return nil, errors.New("no state line")
+		return nil, errNoStateLine
 	}
 	return raw, nil
 }
