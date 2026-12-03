@@ -411,3 +411,25 @@ func TestCloseSendsQuit(t *testing.T) {
 		t.Errorf("commands %q, usable %v; want QUIT and an unusable session", mx.got(), s.Usable())
 	}
 }
+
+func TestAnUnconfirmedSendBreaksTheSession(t *testing.T) {
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if line == "." {
+				return "close"
+			}
+			return ""
+		}
+	})
+	s := dial(t, dialer(mx), mx)
+	msg := carrier.Message{From: "bounce@example.org", To: []string{"ana@example.com"}, Raw: []byte("Subject: hi\r\n\r\nhello\r\n")}
+	if _, err := s.Send(t.Context(), msg); !errors.Is(err, carrier.ErrUnconfirmed) {
+		t.Fatalf("Send: %v, want ErrUnconfirmed", err)
+	}
+	if s.Usable() {
+		t.Error("the session is usable after an unconfirmed send")
+	}
+	if _, err := s.Send(t.Context(), msg); !errors.Is(err, carrier.ErrClosed) {
+		t.Errorf("second Send: %v, want ErrClosed", err)
+	}
+}

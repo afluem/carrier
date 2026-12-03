@@ -113,6 +113,10 @@ var (
 	// ErrClosed: the session is closed or broken and takes no more
 	// transactions.
 	ErrClosed = errors.New("carrier: the session is closed")
+	// ErrUnconfirmed: the session failed without a reply after the end of
+	// the message was sent, so the server may have accepted it. Send never
+	// sets Session with it, and the Engine does not resend it at once.
+	ErrUnconfirmed = errors.New("carrier: no reply after the end of data; the message may have been delivered")
 	// ErrPaused: the path from the source to the provider is paused after
 	// a throttle signal; Outcome.NotBefore says until when.
 	ErrPaused = errors.New("carrier: the path is paused")

@@ -128,6 +128,16 @@ func (m *fakeMX) session(c net.Conn) {
 			time.Sleep(5 * time.Second)
 			return false
 		}
+		if s == "close" {
+			return false
+		}
+		if s == "reset" {
+			_ = text.PrintfLine("354 End data with <CR><LF>.<CR><LF>")
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.SetLinger(0)
+			}
+			return false
+		}
 		return text.PrintfLine("%s", s) == nil
 	}
 	if !say(m.greeting) || !strings.HasPrefix(m.greeting, "220") {
@@ -190,7 +200,9 @@ func (m *fakeMX) session(c net.Conn) {
 			m.mu.Unlock()
 			if m.reply != nil {
 				if r := m.reply("."); r != "" {
-					say(r)
+					if !say(r) {
+						return
+					}
 					continue
 				}
 			}

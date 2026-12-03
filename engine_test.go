@@ -432,3 +432,68 @@ func TestRouteDefersUntil(t *testing.T) {
 		t.Errorf("NotBefore %v for a plain route error, want the queue's backoff", out.NotBefore)
 	}
 }
+
+func TestALostReplyAfterTheDataIsNotResent(t *testing.T) {
+	twoHosts := func(mx *fakeMX) *carrier.Engine {
+		return &carrier.Engine{
+			Queue: &memQueue{},
+			Resolver: resolver{
+				mx: map[string][]*net.MX{"example.com": {{Host: "mx1.example.com.", Pref: 10}, {Host: "mx2.example.com.", Pref: 20}}},
+				ip: map[string][]netip.Addr{"mx1.example.com": {local}, "mx2.example.com": {local}},
+			},
+			Dialer: *dialer(mx),
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		line      string
+		reply     string
+		before    int
+		uncertain bool
+		received  int
+		sessions  int
+		status    carrier.Status
+	}{
+		{"closed after the end of data", ".", "close", 0, true, 1, 1, carrier.StatusDeferred},
+		{"no reply within the data timeout", ".", "hang", 0, true, 1, 1, carrier.StatusDeferred},
+		{"closed after the end of data on a reused session", ".", "close", 1, true, 2, 1, carrier.StatusDeferred},
+		{"closed before the server took the data", "DATA", "close", 0, false, 1, 2, carrier.StatusDelivered},
+		{"reset while the message is sent", "DATA", "reset", 0, false, 1, 2, carrier.StatusDelivered},
+		{"a temporary reply to the end of data", ".", "451 4.3.0 try later", 0, false, 1, 1, carrier.StatusDeferred},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			seen := 0
+			mx := newFakeMX(t, func(m *fakeMX) {
+				m.reply = func(line string) string {
+					if line != tc.line {
+						return ""
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					seen++
+					if seen == tc.before+1 {
+						return tc.reply
+					}
+					return ""
+				}
+			})
+			e := twoHosts(mx)
+			for range tc.before {
+				if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+					t.Fatalf("first item: %+v", out)
+				}
+			}
+			it := items(1, "example.com")[0]
+			it.Message.Raw = append(it.Message.Raw, bytes.Repeat([]byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\r\n"), 1<<16)...)
+			out := e.Deliver(t.Context(), it)
+			if out.Status != tc.status || out.Uncertain != tc.uncertain || len(out.Sessions) != tc.sessions || len(mx.delivered()) != tc.received {
+				t.Fatalf("outcome %s uncertain %v, %d sessions, the MX received %d; want %s %v, %d, %d (%v)",
+					out.Status, out.Uncertain, len(out.Sessions), len(mx.delivered()), tc.status, tc.uncertain, tc.sessions, tc.received, out.Err)
+			}
+			if tc.uncertain && (!errors.Is(out.Err, carrier.ErrUnconfirmed) || out.Err.Session || out.Err.Stage != bounce.StageMessage || out.Signal.Class != carrier.ClassNone) {
+				t.Errorf("error %+v signal %+v, want ErrUnconfirmed at the message stage without Session or a signal", out.Err, out.Signal)
+			}
+		})
+	}
+}

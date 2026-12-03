@@ -58,7 +58,8 @@ type Queue interface {
 	// Record stores the outcome of an item's attempt and ends its claim.
 	// A delivered or bounced item is never claimed again; a deferred item
 	// is due again at Outcome.NotBefore when set, else when the queue's
-	// own backoff says.
+	// own backoff says. An Outcome.Uncertain item may already be with its
+	// recipients; whether to retry it is the queue's choice.
 	Record(ctx context.Context, item Item, out Outcome) error
 }
 
@@ -97,6 +98,11 @@ type Outcome struct {
 	// already applied is ClassNone. A signal with ScopeDomain limits the
 	// sending domain on every path, which only the queue sees whole.
 	Signal Signal
+	// Uncertain means the attempt ended on ErrUnconfirmed: the server may
+	// have accepted the message although the status is deferred. Carrier
+	// does not resend it within the attempt; the queue chooses to retry
+	// later, accepting a possible duplicate, or to hold it for a person.
+	Uncertain bool
 }
 
 // Line is one line of a session's trace.
@@ -308,6 +314,7 @@ func (e *Engine) Close() {
 func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 	out := e.deliver(ctx, item)
 	out.Signal = Classify(out.Err)
+	out.Uncertain = out.Err != nil && errors.Is(out.Err, ErrUnconfirmed)
 	return out
 }
 
@@ -413,7 +420,7 @@ func (e *Engine) attempt(ctx context.Context, item Item, r route, host string, a
 			return true
 		}
 		switch {
-		case !se.Temporary:
+		case !se.Temporary, errors.Is(se, ErrUnconfirmed):
 			return true
 		case se.Session || se.Reply.Code == 0:
 			if l.Reused && !fresh && ctx.Err() == nil {

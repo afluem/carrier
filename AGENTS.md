@@ -82,6 +82,9 @@ Instructions for coding agents working on this repository.
   no reply at all.
 - `Session` means another address or host may take the message now;
   setup failures (connect, greeting, EHLO, STARTTLS) always set it.
+  A failure without a reply once the end of data was sent never sets it:
+  it wraps `ErrUnconfirmed`, ends the attempt and sets
+  `Outcome.Uncertain`, since the server may have the message.
 - The trace never holds the message body.
 - Every shaping rule carries its source: a receiver's documentation URL,
   `practice` or `proposal`. A rule matches codes and provider tokens, never

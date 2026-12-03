@@ -65,8 +65,13 @@ What a session does:
 items, `Record` stores each `Outcome` (delivered, bounced or deferred,
 with every session's trace, `NotBefore` and the shaping `Signal`). A
 deferred item is due again at `NotBefore` when set; a delivered or bounced
-one never again. `queuetest.Run` checks an implementation against this
-contract:
+one never again. A session that fails without a reply after the end of
+data was sent returns `ErrUnconfirmed`: the server may have accepted the
+message, so the Engine does not resend it within the attempt and sets
+`Outcome.Uncertain` on the deferral. Retrying it later risks a duplicate,
+as any MTA does in that window (RFC 5321 section 6.1); the queue may hold
+it for a person instead. Carrier does not deliver exactly once.
+`queuetest.Run` checks an implementation against this contract:
 
 ```go
 func TestQueue(t *testing.T) {

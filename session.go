@@ -312,17 +312,23 @@ func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
 	start := time.Now()
 	w := s.text.DotWriter()
 	_, err := w.Write(m.Raw)
-	if err == nil {
-		err = w.Close()
+	if err != nil {
+		stop()
+		return res, s.fail(bounce.StageMessage, err)
 	}
+	err = w.Close()
 	stop()
 	s.line("C", fmt.Sprintf("<message, %d bytes>", len(m.Raw)), time.Since(start))
 	if err != nil {
-		return res, s.fail(bounce.StageMessage, err)
+		return res, s.unconfirmed(err)
 	}
 	code, msg, err := s.read(ctx, s.timeouts.DataTimeout, 250)
 	if err != nil {
-		return res, s.fail(bounce.StageMessage, err)
+		var te *textproto.Error
+		if errors.As(err, &te) {
+			return res, s.fail(bounce.StageMessage, err)
+		}
+		return res, s.unconfirmed(err)
 	}
 	res.Reply = replyOf(code, msg, s.remote)
 	if mm := queuedAs.FindStringSubmatch(msg); mm != nil {
@@ -369,6 +375,13 @@ func (s *Session) fail(stage bounce.Stage, err error) *Error {
 	}
 	s.broken = true
 	return &Error{Stage: stage, Reply: Reply{Remote: s.remote}, Temporary: true, Session: true, Err: err}
+}
+
+// unconfirmed breaks the session after a failure without a reply once
+// the end of data may have reached the server.
+func (s *Session) unconfirmed(err error) *Error {
+	s.broken = true
+	return &Error{Stage: bounce.StageMessage, Reply: Reply{Remote: s.remote}, Temporary: true, Err: fmt.Errorf("%w: %w", ErrUnconfirmed, err)}
 }
 
 func (s *Session) cmd(ctx context.Context, timeout time.Duration, expect int, format string, args ...any) (int, string, error) {
