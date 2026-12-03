@@ -55,7 +55,9 @@ Instructions for coding agents working on this repository.
   functions, then the provider, then the defaults.
 - `limits.go`: `rateCtl` (cut and ramp; `observe` cuts once per signal
   pause, skipping a throttle that arrives while `ctl.until` is ahead), `take` (GCRA), `Override`,
-  `Engine.Override`, `SetOverrides` (reconciles keyed overrides to the
+  `Engine.Override`, `PreviewOverride` (the same checks, then `status`
+  of a copy of each pool under the overrides with `o` swapped in; it
+  never calls `refresh`, `emit` or `newID`), `SetOverrides` (reconciles keyed overrides to the
   caller's list, all or none, cancelling as its actor),
   `CancelOverride` (with the canceller's actor and reason), `Overrides`, `set`
   (adds an override or changes the one with its `Key`), `change` (applies

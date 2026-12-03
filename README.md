@@ -356,6 +356,18 @@ keyed overrides from the caller's store, refuses it whole when one
 entry is invalid, and adds, changes and cancels (as `actor`) to match,
 so every node applies the same list.
 
+`PreviewOverride(o)` answers "what would this do" before anyone does
+it, and changes nothing: no override, no transition, no path state. It
+returns the error `Override` would return, or the `PathStatus` of each
+path the Engine has used that `o` would hold, as of now, with `o` in
+force (in place of the override its `Key` names, under that ID; else
+under `PreviewID`). The statuses show the effective limits and what
+binds them (`LimitBy`, `RateBy`), the restrictions that stay (a signal's
+pause in `SignalUntil`, other overrides) and when `o` ends. They are the
+state the Engine would apply, not a forecast of deliveries; a path first
+used later is not listed, though `o` would hold it. An agent can show
+the preview to a person and apply the same `o` on approval.
+
 `Engine.Paths` returns each path's state, connection limit and ceiling,
 rate and rate ceiling, open and idle sessions, pause end, last signal and
 overrides, and enough to predict what comes next: the end of the

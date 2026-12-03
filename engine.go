@@ -1044,30 +1044,37 @@ func (e *Engine) Paths() []PathStatus {
 		}
 		now := e.now()
 		l, ts := e.refresh(p, k, now)
-		st := PathStatus{
-			Source: k.source, Provider: k.provider, State: l.state,
-			Limit: l.conns, Ceiling: l.ceiling, Rate: l.rate, RateCeiling: l.ceilRat,
-			Open: p.open, Idle: len(p.idle), Until: l.until, Last: p.ctl.last,
-			Overrides:     e.overridesOf(k, now),
-			OverrideUntil: l.hold, PauseOverride: l.holdID,
-			LimitOverride: l.connID, Learned: l.learned, Clean: p.ctl.clean,
-			RateOverride: l.rateBindID, LearnedRate: l.learnedRate,
-		}
-		st.LimitBy, st.RateBy = l.bounds()
-		if now.Before(p.ctl.until) {
-			st.SignalUntil = p.ctl.until
-		}
-		if l.learned < l.ceiling {
-			st.CleanToRaise = max(1, l.learned-p.ctl.clean)
-		}
-		if l.learnedRate < l.ceilRat {
-			st.NextRateStep = p.rate.step.Add(RampInterval)
-		}
+		st := status(p, k, now, l, e.overridesOf(k, now))
 		e.mu.Unlock()
 		e.emit(k, ts)
 		out = append(out, st)
 	}
 	return out
+}
+
+// status is the PathStatus of p under l and the overrides held, held
+// under e.mu.
+func status(p *pool, k poolKey, now time.Time, l limits, held []Override) PathStatus {
+	st := PathStatus{
+		Source: k.source, Provider: k.provider, State: l.state,
+		Limit: l.conns, Ceiling: l.ceiling, Rate: l.rate, RateCeiling: l.ceilRat,
+		Open: p.open, Idle: len(p.idle), Until: l.until, Last: p.ctl.last,
+		Overrides:     held,
+		OverrideUntil: l.hold, PauseOverride: l.holdID,
+		LimitOverride: l.connID, Learned: l.learned, Clean: p.ctl.clean,
+		RateOverride: l.rateBindID, LearnedRate: l.learnedRate,
+	}
+	st.LimitBy, st.RateBy = l.bounds()
+	if now.Before(p.ctl.until) {
+		st.SignalUntil = p.ctl.until
+	}
+	if l.learned < l.ceiling {
+		st.CleanToRaise = max(1, l.learned-p.ctl.clean)
+	}
+	if l.learnedRate < l.ceilRat {
+		st.NextRateStep = p.rate.step.Add(RampInterval)
+	}
+	return st
 }
 
 func pausedError(until time.Time, override string) *Error {

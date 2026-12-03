@@ -149,6 +149,60 @@ func (e *Engine) Override(o Override) (Override, error) {
 	return e.set(o), nil
 }
 
+// PreviewID is the ID PreviewOverride gives an override that is not in
+// force yet, so PathStatus can name it where it binds.
+const PreviewID = "preview"
+
+// PreviewOverride returns what Override(o) would do, changing nothing:
+// the error Override would return, else the status of each path the
+// Engine has used that o would hold (or that the override with o's Key
+// holds now), as of now, with o in force in place of that one. o keeps
+// the ID of the override its Key names, else PreviewID. The statuses say
+// which limits bind and until when (LimitBy, RateBy, Until,
+// OverrideUntil), which restrictions stay (a signal pause, other
+// overrides) and when o ends; they forecast no delivery. A path first
+// used after the preview is not in it, though o would hold it.
+func (e *Engine) PreviewOverride(o Override) ([]PathStatus, error) {
+	if err := e.admissible(o); err != nil {
+		return nil, err
+	}
+	old, keyed := e.keyed(o.Key)
+	o.ID = PreviewID
+	if keyed {
+		o.ID = old.ID
+	}
+	now := e.now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	keys := make([]poolKey, 0, len(e.pools))
+	for k := range e.pools {
+		if o.holds(k) || (keyed && old.holds(k)) {
+			keys = append(keys, k)
+		}
+	}
+	slices.SortFunc(keys, func(a, b poolKey) int {
+		if c := a.source.Compare(b.source); c != 0 {
+			return c
+		}
+		return strings.Compare(a.provider, b.provider)
+	})
+	out := make([]PathStatus, 0, len(keys))
+	for _, k := range keys {
+		var held []Override
+		for _, x := range e.overrides {
+			if x.Until.After(now) && x.holds(k) && !(keyed && x.ID == old.ID) {
+				held = append(held, x)
+			}
+		}
+		if o.holds(k) {
+			held = append(held, o)
+		}
+		cp := *e.pools[k]
+		out = append(out, status(&cp, k, now, cp.limits(now, e.ceiling(k), e.rateCeiling(k), held), held))
+	}
+	return out, nil
+}
+
 // admissible returns why Engine.Override would refuse o, or nil.
 func (e *Engine) admissible(o Override) error {
 	if err := o.check(e.now()); err != nil {

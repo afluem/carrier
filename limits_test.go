@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -692,5 +693,89 @@ func TestAKeyedRequestWithNewFieldsChangesTheOverride(t *testing.T) {
 			o[0].Provider != next.Provider || o[0].Source != next.Source {
 			t.Errorf("%s: overrides %+v, want the new fields under ID %s", name, o, first.ID)
 		}
+	}
+}
+
+func TestPreviewOverrideChangesNothing(t *testing.T) {
+	throttle := func(m *carriertest.MX) {
+		m.Reply = func(line string) string {
+			if strings.HasPrefix(line, "RCPT") && strings.Contains(line, "pause") {
+				return "421 4.7.28 unusual rate"
+			}
+			return ""
+		}
+	}
+	clk := newClock()
+	var rec carriertest.Recorder
+	e := engine(carriertest.NewMX(t, throttle), &memQueue{})
+	e.Now, e.OnTransition = clk.Now, rec.Add
+	e.Rate = func(netip.Addr, string) float64 { return 10 }
+	r := e.Resolver.(carriertest.Resolver)
+	r.MX["example.org"] = []*net.MX{{Host: "mx.example.org.", Pref: 10}}
+	r.IP["mx.example.org"] = []netip.Addr{local}
+	e.Deliver(t.Context(), items(1, "example.org")[0])
+	e.Deliver(t.Context(), items(1, "example.com")[0])
+	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Connections: 1, Actor: "agent", Reason: "short", Until: clk.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	clk.Add(2 * time.Minute)
+	if got, err := e.PreviewOverride(carrier.Override{Provider: "mx.example.com", Connections: 3, Actor: "agent", Reason: "x", Until: clk.Now().Add(time.Hour)}); err != nil || len(got) != 1 || len(got[0].Overrides) != 1 || got[0].Limit != 3 {
+		t.Fatalf("preview %+v, %v; want only the previewed override past the expired one, on the one path it holds", got, err)
+	}
+	before, transitions := e.Paths(), len(rec.All())
+	until := clk.Now().Add(time.Hour)
+	o := carrier.Override{Provider: "mx.example.com", Connections: 2, Rate: 1, Actor: "agent", Reason: "x", Until: until}
+
+	got, err := e.PreviewOverride(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Limit != 2 || got[0].LimitBy != carrier.BoundOverride || got[0].LimitOverride != carrier.PreviewID ||
+		got[0].Rate != 1 || got[0].RateBy != carrier.BoundOverride || got[0].State != carrier.StateRamping || len(got[0].Overrides) != 1 || !got[0].Overrides[0].Until.Equal(until) {
+		t.Fatalf("preview %+v, want the path capped at 2 and 1/s by the previewed override", got)
+	}
+	if after := e.Paths(); !reflect.DeepEqual(after, before) || len(e.Overrides()) != 0 || len(rec.All()) != transitions {
+		t.Errorf("after the preview: paths %+v, %d overrides, %d transitions; want nothing changed", after, len(e.Overrides()), len(rec.All())-transitions)
+	}
+
+	for _, bad := range []carrier.Override{
+		{Provider: "mx.example.com", Connections: 2, Actor: "agent", Until: until},
+		{Provider: "mx.example.net", Connections: 2, Actor: "agent", Reason: "x", Until: until},
+		{Provider: "mx.example.com", Connections: 2, Actor: "agent", Reason: "x", Until: clk.Now().Add(carrier.MaxOverride + time.Minute)},
+	} {
+		_, perr := e.PreviewOverride(bad)
+		_, oerr := e.Override(bad)
+		if perr == nil || oerr == nil || perr.Error() != oerr.Error() {
+			t.Errorf("preview %v, Override %v; want the same refusal", perr, oerr)
+		}
+	}
+
+	keyed, err := e.Override(carrier.Override{Key: "k", Provider: "mx.example.com", Connections: 1, Actor: "operator", Reason: "x", Until: until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = e.PreviewOverride(carrier.Override{Key: "k", Provider: "mx.example.com", Connections: 3, Actor: "operator", Reason: "y", Until: until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Provider != "mx.example.com" || got[0].Limit != 3 || got[0].LimitOverride != keyed.ID || len(got[0].Overrides) != 1 {
+		t.Errorf("preview %+v, want the keyed override replaced at 3 under its ID", got)
+	}
+	if p := e.Paths(); p[0].Provider != "mx.example.com" || p[0].Limit != 1 {
+		t.Errorf("paths %+v after previewing a change, want the keyed override's 1", p)
+	}
+
+	if err := e.CancelOverride(keyed.ID, "operator", "x"); err != nil {
+		t.Fatal(err)
+	}
+	pause := items(1, "example.com")[0]
+	pause.Message.To = []string{"pause@example.com"}
+	e.Deliver(t.Context(), pause)
+	got, err = e.PreviewOverride(carrier.Override{Provider: "mx.example.com", Rate: 5, Actor: "agent", Reason: "x", Until: until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].State != carrier.StatePaused || got[0].SignalUntil.IsZero() || !got[0].OverrideUntil.IsZero() {
+		t.Errorf("preview %+v, want the signal's pause shown as still in force", got)
 	}
 }
