@@ -23,7 +23,14 @@ Requirements: Go 1.26 or later and [just](https://github.com/casey/just).
 just           # list recipes
 just check     # gofmt, go vet, staticcheck, race tests, govulncheck
 just check-ci  # check plus go mod tidy, as CI runs it
+just bench     # benchmarks
+just docs      # serve the documentation site at http://localhost:1313/carrier/
 ```
+
+The documentation site lives in `docs/`, built on
+[hugo-template](https://afluem.github.io/hugo-template/). Pages are
+Markdown under `docs/content/`, and merging to `main` publishes them to
+GitHub Pages.
 
 Coding agents: see [AGENTS.md](../AGENTS.md).
 
@@ -33,7 +40,7 @@ Coding agents: see [AGENTS.md](../AGENTS.md).
 - A title in [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
   form, for example `fix: fall back to HELO after a refused EHLO`.
 - A test that fails without the change.
-- The README or the godoc updated in the same pull request when behavior
+- The README, the docs or the godoc updated in the same pull request when behavior
   changes.
 
 ## Releases

@@ -1,0 +1,89 @@
+---
+title: Implementing a queue
+weight: 1
+description: The Queue contract - claims, leases, fencing, recording, fairness and shutdown, and the tests that check it.
+---
+
+carrier keeps no queue. Your `Queue` hands out due items (`Claim`) and
+stores each [outcome](../../concepts/outcomes/) (`Record`), in your
+database.
+
+## Leases
+
+A transaction once started is never cut, so a queue's lease must exceed
+`AttemptTimeout` plus one transaction (`DataTimeout` and a few
+`CommandTimeout`s): with the defaults, more than 9 minutes. Otherwise
+another claim may take an item still in flight and deliver it again.
+
+## Claim tokens
+
+A process can still stall past its lease (a long pause, a partition from
+the queue's store). To keep such a claimer from undoing a newer claim,
+`Claim` sets `Item.Claim`, a token that changes with each claim of an
+item, and the Engine hands it back to `Record`: a deferral whose token
+is not the item's current claim changes nothing, while a delivery or a
+bounce still ends the item. The token fences the queue only; the
+receiving server knows nothing of it, so a stalled claimer that wakes in
+the middle of a transaction finishes it, and only the lease bound above
+prevents that.
+
+## Batches and fairness
+
+`Run` keeps up to `Engine.Batch` (100) items in flight and claims more
+as soon as half of them are done, so a slow item or a slow `Record`
+holds only its own place; a claim that comes back short waits
+`Interval` (1s).
+
+Fairness between destinations is the queue's: an item waiting for a
+session on a busy path (one at its connection limit, or paused down to
+one connection by a signal) keeps its place in the batch for up to
+`AttemptTimeout`. A claim that returns a backlog for one provider
+therefore delays every other provider behind it: with `Batch` 4 and one
+path at one connection and 300 ms a message, an item for an idle path
+queued behind eight of its items waited 1.8 s instead of a few
+milliseconds. `Claim` should cap the items of one provider, domain or
+tenant it returns per call (for example a quarter of `max`); carrier
+keeps no scheduler of its own and defers nothing for being busy, which
+would send items back to the queue and claim them again in a loop.
+
+## Recording
+
+`Run` and `Once` call `Record` up to `RecordTries` (3) times for an
+outcome, each within `RecordTimeout` (10s), so `Record` must be
+idempotent: the same outcome may arrive twice. A delivered or bounced
+outcome ends the item even when it arrives after the lease ran out and
+another claim took the item, and a deferral recorded after it does not
+bring the item back. When every try fails, `Engine.OnRecordError`
+receives the item and its outcome, so the caller can keep it (a local
+spool) and record it later; otherwise the item is claimed again once its
+lease runs out, and a delivered one is delivered twice.
+
+A `Signal` with `ScopeDomain` (Gmail naming the sending DKIM domain) is
+the queue's too: `Outcome.Signal` hands it over, and only the queue can
+hold that domain's items on every path and node.
+
+## Shutdown
+
+When ctx ends, `Run` stops claiming, waits for the items in flight to be
+recorded, then closes the sessions. Ending ctx stops an item still
+waiting (for its rate, a session, `Admit`) as `canceled`, but a
+transaction whose `DATA` the server answered runs to its reply under
+`DataTimeout` (2 minutes): cutting it would leave a message the server
+may have accepted recorded as uncertain. A process manager's grace
+period on shutdown must therefore exceed `DataTimeout`. `Once` is one
+claim of `Batch` items, returned when all are recorded.
+
+## Checking a queue
+
+`queuetest.Run` checks an implementation against this contract
+(`Harness.Expire`, which ends a claim's lease now, enables the cases of
+a late delivery and of a stale claim's deferral):
+
+```go
+func TestQueue(t *testing.T) {
+	queuetest.Run(t, func(t *testing.T) queuetest.Harness {
+		q := newQueue(t) // an empty queue
+		return queuetest.Harness{Queue: q, Add: q.add}
+	})
+}
+```

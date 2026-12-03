@@ -1,0 +1,74 @@
+_merge: deep
+
+baseURL: https://afluem.github.io/carrier/
+title: carrier
+locale: en-US
+enableRobotsTXT: true
+enableGitInfo: true
+
+module:
+  imports:
+    - path: github.com/afluem/hugo-template
+
+menu:
+  main:
+    - identifier: docs
+      name: Docs
+      pageRef: /docs
+      weight: 1
+    - identifier: guides
+      name: Guides
+      pageRef: /docs/guides
+      weight: 2
+    - identifier: reference
+      name: Reference
+      pageRef: /docs/reference
+      weight: 3
+    - name: Search
+      weight: 4
+      params:
+        type: search
+    - name: GitHub
+      weight: 5
+      url: https://github.com/afluem/carrier
+      params:
+        icon: github
+  sidebar:
+    - identifier: links
+      name: Links
+      params:
+        type: separator
+      weight: 1
+    - identifier: godoc
+      name: "Go API on pkg.go.dev"
+      url: https://pkg.go.dev/github.com/afluem/carrier
+      weight: 2
+    - identifier: releases
+      name: "Releases"
+      url: https://github.com/afluem/carrier/releases
+      weight: 3
+
+params:
+  description: Outbound SMTP delivery as a Go library - MX lookup, reused SMTP sessions, STARTTLS and MTA-STS, connections and rate per sending address and mailbox provider adapted to throttle replies, and an explained outcome for every attempt, on a queue you implement.
+  editURL:
+    enable: true
+    base: https://github.com/afluem/carrier/edit/main/docs/content
+  llms:
+    summary: >-
+      carrier is a Go library (`go get github.com/afluem/carrier`) that
+      delivers outbound email over SMTP: it claims items from a Queue the
+      caller implements, finds the mail hosts, reuses sessions, shapes
+      connections and rate per sending address and mailbox provider, and
+      records an Outcome for each attempt. It depends only on the standard
+      library and github.com/afluem/bounce.
+    instructions:
+      - "Common path: implement `carrier.Queue` (`Claim(ctx, max)`, `Record(ctx, item, outcome)`), check it with `queuetest.Run`, then `e := &carrier.Engine{Queue: q, Resolver: net.DefaultResolver, Dialer: carrier.Dialer{HELO: ...}, Route: ...}; e.Run(ctx)`."
+      - "Read `Outcome.Status` (delivered, bounced, deferred) then `Outcome.Reason`. A deferral is due at `NotBefore` when set. `Outcome.Uncertain` means the server may already have the message; a retry may duplicate it."
+      - "`Record` must be idempotent and must ignore a deferral whose `Item.Claim` is not the item's current claim. A queue lease must exceed `AttemptTimeout` plus one transaction (more than 9 minutes with the defaults)."
+      - "Limits are per process: give each sending address one Engine. Share budgets through `Engine.Admit`. Move an address with `SnapshotSource` then `Restore`."
+      - "To slow or pause a provider, call `Engine.PreviewOverride(o)` first, then `Engine.Override(o)` with `Actor`, `Reason` and `Until`; overrides only lower limits. `Engine.Paths` reads the state."
+      - "Tests dial `carriertest.MX` and set `Destination: carriertest.AnyDestination`; the default `PublicOnly` refuses 127.0.0.1."
+    links:
+      - name: Go API on pkg.go.dev
+        url: https://pkg.go.dev/github.com/afluem/carrier
+        description: Engine, Queue, Outcome, Override, Session, carriertest and queuetest

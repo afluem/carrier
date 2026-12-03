@@ -7,6 +7,8 @@ Instructions for coding agents working on this repository.
 - `just check`: gofmt, go vet, staticcheck, race tests, govulncheck. Run it
   before and after a change; a change is done when it passes.
 - `just check-ci`: what CI runs (adds `go mod tidy -diff`).
+- `just docs`: serve the documentation site; `just docs-build` builds it.
+- `just bench`: the benchmarks.
 
 ## Layout
 
@@ -112,6 +114,15 @@ Instructions for coding agents working on this repository.
   `CHANGELOG.md` (written by the first release): the release state.
   `.github/workflows/release.yml` runs release-please on every push to
   `main`; merging its pull request tags the version.
+- `docs/`: the documentation site, published to GitHub Pages by
+  `.github/workflows/docs.yml`. It is a Hugo module with its own `go.mod`
+  that imports `github.com/afluem/hugo-template`. The site holds only
+  `hugo.yaml` and `content/`; `params.llms` in `hugo.yaml` feeds
+  `llms.txt`. Update the template with
+  `go run github.com/gohugoio/hugo@v0.170.1 mod get -u` in `docs/`. A
+  behavior change updates the page that describes it, under
+  `docs/content/docs/` (`concepts/`, `guides/`, `reference/`,
+  `project/`); the README stays an overview with links to the site.
 - `research/`: local research notes, git-ignored.
 
 ## Rules
@@ -131,13 +142,13 @@ Instructions for coding agents working on this repository.
   it wraps `ErrUnconfirmed`, ends the attempt and sets
   `Outcome.Uncertain`, since the server may have the message.
 - `Transition.Cause` values are a stored contract, as `Outcome.Reason`:
-  add one with its README row and a test; never rename one. `refresh`
+  add one with its row in `docs/content/docs/concepts/overrides.md` and a test; never rename one. `refresh`
   sets `ramp`, `pause-ended` and `override-expired` (it keeps the
   overrides that held the path, `pool.held`, to tell an expiry);
   `observe` sets `signal`; `change` emits one override cause per path,
   whether or not a limit moved; `sweep` sets `path-pruned`.
 - `Outcome.Reason` values are a stored contract: add one with its row in
-  the README table and a case in `TestEveryOutcomeSaysWhy`; never rename
+  the table in `docs/content/docs/concepts/outcomes.md` and a case in `TestEveryOutcomeSaysWhy`; never rename
   one. The step that decides an outcome before a session sets it
   (`deliver`); `reasonOf` derives the rest from `Err`.
 - The trace never holds the message body.
@@ -147,8 +158,8 @@ Instructions for coding agents working on this repository.
   `practice` or `proposal`. A rule matches codes and provider tokens, never
   free reply text alone, except the generic "too many connections".
 - A `DefaultProviders` entry carries its `Source` and a suffix checked
-  with `dig MX` against the provider's domains; the README table and its
-  date change with it.
+  with `dig MX` against the provider's domains; the table in
+  `docs/content/docs/reference/providers.md` and its date change with it.
 - `AttemptTimeout` bounds only the wait for a session (`acquire`); never
   cut a started transaction with a deadline, which would make a sent
   message `Uncertain`. For the same reason `Send` drops ctx's

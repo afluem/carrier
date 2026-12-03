@@ -1,0 +1,48 @@
+---
+title: Go API
+weight: 1
+description: The public API of carrier, carriertest and queuetest.
+---
+
+The full documentation is on
+[pkg.go.dev](https://pkg.go.dev/github.com/afluem/carrier).
+
+## carrier
+
+| Symbol | Purpose |
+|---|---|
+| `Engine` | Claims items from a `Queue`, delivers them and records each outcome: `Run`, `Once`, `Deliver`, `Close` |
+| `Queue`, `Item`, `Outcome`, `Status`, `Reason` | The queue contract and what each attempt returns |
+| `Engine.Paths`, `PathStatus`, `State`, `Bound` | The state of each path |
+| `Engine.Override`, `PreviewOverride`, `SetOverrides`, `CancelOverride`, `Overrides`, `Override` | Lower or pause paths, with an actor, a reason and an end |
+| `Transition`, `Cause` | Each change of a path, for `OnTransition` |
+| `Engine.Snapshot`, `SnapshotSource`, `Restore`, `Snapshot`, `PathState`, `RestoreNote` | Keep path state across restarts and nodes |
+| `Classify`, `Signal`, `Class`, `Scope` | What a failure says about its path |
+| `Provider`, `DefaultProviders`, `ProviderOf`, `Site` | Mailbox providers by MX suffix |
+| `MailHosts`, `Resolver` | The mail hosts of a domain |
+| `Dialer`, `Session`, `Message`, `Result`, `Refusal`, `TLSMode`, `Verify` | One SMTP session |
+| `TLSPolicy`, `PolicyType`, `TLSResult` | MTA-STS enforcement and TLS report results |
+| `PublicOnly` | The default destination policy |
+| `Source`, `DeferUntil`, `Clock` | Routing, deferral and time |
+| `Error`, `Reply`, `Refuse` | Every failure, with its stage and classified reply |
+
+## Errors
+
+Sentinel values for `errors.Is`. A delivery failure wraps one in an
+`*Error` with its stage: `ErrAddress`, `ErrBareCR`, `ErrTooLarge`,
+`ErrNoStartTLS`, `ErrTLSHandshake`, `ErrReplyTooLarge`, `ErrClosed`,
+`ErrUnconfirmed`, `ErrPolicyHosts`, `ErrDestination`, `ErrPaused`,
+`ErrRateLimited`, `ErrAttemptTimeout`. `Engine.Override` returns
+`ErrUnknownPath`; `Restore` returns `ErrSnapshotVersion`.
+
+## carriertest and queuetest
+
+- `carriertest.NewMX`: a scripted SMTP server, in memory (`MX.Dial`) or
+  on 127.0.0.1 (`MX.Port`).
+- `carriertest.Resolver`, `NotFound`: a resolver from maps.
+- `carriertest.NewClock`: a fake `Clock`.
+- `carriertest.Recorder`: an `OnTransition` that keeps transitions.
+- `carriertest.Certificate`: a test CA and server certificate.
+- `carriertest.AnyDestination`: a destination policy that allows
+  127.0.0.1.
+- `queuetest.Run`: the contract tests for any `Queue`.
