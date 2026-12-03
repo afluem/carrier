@@ -89,3 +89,5 @@ res, err := s.Send(ctx, carrier.Message{From: from, To: to, Raw: raw})
 - [Outcomes](../concepts/outcomes/): every `Reason`.
 - [Shaping](../concepts/shaping/): how a path adapts to its provider.
 - [Testing](../guides/testing/): test without mail servers or DNS.
+- [Coming from Postfix or KumoMTA](../guides/coming-from-postfix-or-kumomta/):
+  their settings in carrier.

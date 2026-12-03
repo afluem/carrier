@@ -57,6 +57,8 @@ PostgreSQL.
   `sqlqueue`, its table and recording in your transaction.
 - [Implementing a queue](https://afluem.github.io/carrier/docs/guides/implementing-a-queue/):
   claims, leases, recording and shutdown.
+- [Coming from Postfix or KumoMTA](https://afluem.github.io/carrier/docs/guides/coming-from-postfix-or-kumomta/):
+  their queues, transports and shaping in carrier.
 - [Guarantees and limits](https://afluem.github.io/carrier/docs/project/guarantees/).
 
 ## License
