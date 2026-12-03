@@ -267,10 +267,11 @@ type Engine struct {
 	// what it learned, if it has no session, pause or override then; 0 is
 	// DefaultPathTTL.
 	PathTTL time.Duration
-	// Batch is the most items one pass claims and delivers at once.
+	// Batch is the most items in flight at once: Once claims Batch, Run
+	// keeps up to Batch in flight.
 	Batch int
-	// Interval is the pause between passes that found fewer than Batch
-	// items.
+	// Interval is the pause after a claim that found fewer items than it
+	// asked for.
 	Interval time.Duration
 	Now      func() time.Time
 	Log      *slog.Logger
@@ -345,32 +346,64 @@ func (c *conn) setLog(l *SessionLog) {
 	c.log = l
 }
 
-// Run delivers until ctx ends, one pass at a time, then calls Close. It
-// keeps sessions for reuse again, after an earlier Close.
+// Run delivers until ctx ends, then waits for the items in flight and
+// calls Close. It keeps up to Batch items in flight and claims more once
+// half of them are done, so a slow item holds only its own place; when
+// the queue has fewer than it asked for, it claims again after Interval.
+// It keeps sessions for reuse again, after an earlier Close.
 func (e *Engine) Run(ctx context.Context) error {
 	e.mu.Lock()
 	e.closed = false
 	e.mu.Unlock()
 	defer e.Close()
+	batch := e.batch()
+	sem := make(chan struct{}, batch)
+	done := make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for {
-		n, err := e.Once(ctx)
-		if err != nil && ctx.Err() == nil {
-			e.log().Error("carrier: claim", "error", err)
-		}
-		if n >= e.batch() && err == nil {
-			continue
+		free := batch - len(sem)
+		short := false
+		if 2*free >= batch {
+			items, err := e.Queue.Claim(ctx, free)
+			if err != nil && ctx.Err() == nil {
+				e.log().Error("carrier: claim", "error", err)
+			}
+			for _, it := range items {
+				sem <- struct{}{}
+				wg.Go(func() {
+					e.handle(ctx, it)
+					<-sem
+					select {
+					case done <- struct{}{}:
+					default:
+					}
+				})
+			}
+			short = len(items) < free
+			if !short {
+				continue
+			}
 		}
 		e.sweep(false)
+		var next <-chan struct{}
+		var tick <-chan time.Time
+		if short {
+			tick = time.After(e.interval())
+		} else {
+			next = done
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(e.interval()):
+		case <-next:
+		case <-tick:
 		}
 	}
 }
 
 // Once claims up to Batch items, delivers them at once and records each
-// outcome. It returns how many items it claimed.
+// outcome. It returns how many items it claimed, once all are recorded.
 func (e *Engine) Once(ctx context.Context) (int, error) {
 	items, err := e.Queue.Claim(ctx, e.batch())
 	if err != nil {
@@ -378,13 +411,16 @@ func (e *Engine) Once(ctx context.Context) (int, error) {
 	}
 	var wg sync.WaitGroup
 	for _, it := range items {
-		wg.Go(func() {
-			out := e.Deliver(ctx, it)
-			e.record(context.WithoutCancel(ctx), it, out)
-		})
+		wg.Go(func() { e.handle(ctx, it) })
 	}
 	wg.Wait()
 	return len(items), nil
+}
+
+// handle delivers it and records its outcome.
+func (e *Engine) handle(ctx context.Context, it Item) {
+	out := e.Deliver(ctx, it)
+	e.record(context.WithoutCancel(ctx), it, out)
 }
 
 // recordBackoff is the wait before each retry of Record.

@@ -15,8 +15,10 @@ Instructions for coding agents working on this repository.
 - `session.go`: `Dialer`, `TLSMode`, `Session` (`Dial`, `Send`, `Reset`,
   `Close`), `Result`, `Refusal`, `Verify`.
 - `mx.go`: `Resolver`, `MailHosts`.
-- `engine.go`: `Engine` (`Run`, `Once`, `Deliver`, `Close`; `record`
-  retries `Queue.Record`, then `OnRecordError`), `Queue`,
+- `engine.go`: `Engine` (`Run`, a rolling claim that counts the items in
+  flight with a semaphore; `Once`; `Deliver`; `Close`; `handle` delivers
+  and calls `record`, which retries `Queue.Record`, then
+  `OnRecordError`), `Queue`,
   `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`, and the
   session pool (after `Close`, `Engine.closed` makes `release` close
   every session until `Run`): one `pool` per (`Source.Addr`, provider) with its open

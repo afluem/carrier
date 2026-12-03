@@ -110,7 +110,14 @@ cutting after the message was sent makes it uncertain; it runs under the
 `CommandTimeout`s): with the defaults, more than 9 minutes. Otherwise
 another claim may take an item still in flight and deliver it again.
 
-`Once` calls `Record` up to `RecordTries` (3) times for an outcome, each
+`Run` keeps up to `Engine.Batch` (100) items in flight and claims more
+as soon as half of them are done, so a slow item or a slow `Record`
+holds only its own place; a claim that comes back short waits
+`Interval` (1s). When ctx ends, `Run` stops claiming, waits for the items
+in flight to be recorded, then closes the sessions. `Once` is one claim
+of `Batch` items, returned when all are recorded.
+
+`Run` and `Once` call `Record` up to `RecordTries` (3) times for an outcome, each
 within `RecordTimeout` (10s), so `Record` must be idempotent: the same
 outcome may arrive twice. A delivered or bounced outcome ends the item
 even when it arrives after the lease ran out and another claim took the

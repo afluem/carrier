@@ -711,3 +711,153 @@ func TestAnAttemptStopsWaitingAtAttemptTimeout(t *testing.T) {
 		t.Errorf("outcome %s after %s, want a timeout near 100ms, not when the slot frees", out.Reason, took)
 	}
 }
+
+func TestRunDoesNotWaitForTheSlowestItem(t *testing.T) {
+	release := make(chan struct{})
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			if line == "RCPT TO:<user0@example.com>" {
+				<-release
+			}
+			return ""
+		}
+	})
+	q := &memQueue{items: items(8, "example.com")}
+	e := engine(mx, q)
+	e.Batch, e.Interval = 2, 10*time.Millisecond
+	recorded := func() int {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return len(q.outcomes)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ran := make(chan error)
+	go func() { ran <- e.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for recorded() < 7 {
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatalf("recorded %d items while one was slow, want the other 7", recorded())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	for recorded() < 8 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-ran:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the context ended")
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for id, out := range q.outcomes {
+		if out.Status != carrier.StatusDelivered {
+			t.Errorf("item %s: %+v, want delivered", id, out)
+		}
+	}
+	if len(q.outcomes) != 8 {
+		t.Errorf("recorded %d items, want 8", len(q.outcomes))
+	}
+}
+
+type slowRecordQueue struct {
+	memQueue
+	recording chan struct{}
+	once      sync.Once
+}
+
+func (q *slowRecordQueue) Record(ctx context.Context, it carrier.Item, out carrier.Outcome) error {
+	q.once.Do(func() { close(q.recording) })
+	time.Sleep(300 * time.Millisecond)
+	return q.memQueue.Record(ctx, it, out)
+}
+
+func TestRunWaitsForItemsInFlight(t *testing.T) {
+	q := &slowRecordQueue{memQueue: memQueue{items: items(1, "example.com")}, recording: make(chan struct{})}
+	e := engine(newFakeMX(t), q)
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan error)
+	go func() { ran <- e.Run(ctx) }()
+	<-q.recording
+	cancel()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.outcomes) != 1 {
+		t.Errorf("outcomes %+v when Run returned, want the item in flight recorded", q.outcomes)
+	}
+}
+
+func TestRunClaimsOnceHalfTheBatchIsFree(t *testing.T) {
+	release := make(chan struct{})
+	mx := newFakeMX(t, func(m *fakeMX) {
+		m.reply = func(line string) string {
+			for _, slow := range []string{"user0", "user1", "user2"} {
+				if line == "RCPT TO:<"+slow+"@example.com>" {
+					<-release
+				}
+			}
+			return ""
+		}
+	})
+	q := &memQueue{items: items(6, "example.com")}
+	e := engine(mx, q)
+	e.Batch, e.Interval = 4, 10*time.Millisecond
+	left := func() int {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return len(q.items)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan error)
+	go func() { ran <- e.Run(ctx) }()
+	time.Sleep(300 * time.Millisecond)
+	if n := left(); n != 2 {
+		t.Errorf("%d items left with 3 of 4 slow, want 2: one free place of 4 claims nothing", n)
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for left() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := left(); n != 0 {
+		t.Errorf("%d items left once the slow ones ended, want none", n)
+	}
+	cancel()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunClaimsAgainAtOnceWhileTheQueueIsFull(t *testing.T) {
+	q := &memQueue{items: items(6, "example.com")}
+	e := engine(newFakeMX(t), q)
+	e.Batch, e.Interval = 2, time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan error)
+	go func() { ran <- e.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	recorded := 0
+	for recorded < 6 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		q.mu.Lock()
+		recorded = len(q.outcomes)
+		q.mu.Unlock()
+	}
+	cancel()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	if recorded != 6 {
+		t.Errorf("recorded %d of 6 items, want all without waiting for Interval while each claim came back full", recorded)
+	}
+}
