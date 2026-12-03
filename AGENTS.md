@@ -162,7 +162,9 @@ Instructions for coding agents working on this repository.
 - Engine limits are per process; anything shared between processes
   belongs to the `Queue` or the caller (`Engine.Admit`); never a
   coordinator the Engine requires. `Outcome.Signal` is how a
-  domain-scope signal reaches it.
+  domain-scope signal reaches it. Fairness between destinations is
+  `Queue.Claim`'s order; the Engine adds no scheduler and no busy
+  deferral, which would loop items through the queue.
 - Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)
   and talk only to `carriertest.MX` (127.0.0.1 or `MX.Dial`); an Engine
   that dials it sets `Destination: carriertest.AnyDestination`, since

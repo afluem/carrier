@@ -144,7 +144,19 @@ prevents that.
 `Run` keeps up to `Engine.Batch` (100) items in flight and claims more
 as soon as half of them are done, so a slow item or a slow `Record`
 holds only its own place; a claim that comes back short waits
-`Interval` (1s). When ctx ends, `Run` stops claiming, waits for the items
+`Interval` (1s).
+
+Fairness between destinations is the queue's: an item waiting for a
+session on a busy path (one at its connection limit, or paused down to
+one connection by a signal) keeps its place in the batch for up to
+`AttemptTimeout`. A claim that returns a backlog for one provider
+therefore delays every other provider behind it: with `Batch` 4 and
+one path at one connection and 300 ms a message, an item for an idle
+path queued behind eight of its items waited 1.8 s instead of a few
+milliseconds. `Claim` should cap the items of one provider, domain or
+tenant it returns per call (for example a quarter of `max`); carrier
+keeps no scheduler of its own and defers nothing for being busy, which
+would send items back to the queue and claim them again in a loop. When ctx ends, `Run` stops claiming, waits for the items
 in flight to be recorded, then closes the sessions. Ending ctx stops an
 item still waiting (for its rate, a session, `Admit`) as `canceled`, but
 a transaction whose `DATA` the server answered runs to its reply under

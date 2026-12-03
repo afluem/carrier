@@ -73,7 +73,11 @@ type Item struct {
 // implementation against this contract.
 type Queue interface {
 	// Claim takes up to max items that are due and keeps other claimers
-	// from taking them until Record or the queue's lease runs out.
+	// from taking them until Record or the queue's lease runs out. Its
+	// order decides fairness between destinations: an item waiting for a
+	// session on a busy path holds its place in the batch, so a claim
+	// should cap the items of one provider (or domain, or tenant) it
+	// returns rather than hand out a backlog of one.
 	Claim(ctx context.Context, max int) ([]Item, error)
 	// Record stores the outcome of an item's attempt and ends its claim.
 	// A delivered or bounced item is never claimed again; a deferred item
