@@ -1,9 +1,11 @@
 // Package carrier is the delivery engine of a mail transfer agent. It
 // finds the hosts that receive mail for a domain (MailHosts) and hands
 // messages to them over SMTP sessions that carry one message after
-// another (Dialer, Session). It keeps no queue and no state between
-// calls: the caller decides what to send, when, from which address and to
-// which host, and records what each call returns.
+// another (Dialer, Session). An Engine takes items from a Queue the caller
+// implements, keeps sessions open for reuse and adapts each sending path
+// to what its provider accepts (Classify, Override), and records why each
+// attempt ended (Outcome). That state lives in the Engine's process; the
+// queue and anything shared between processes belong to the caller.
 //
 // Every failure is an *Error with the stage it happened at, the server's
 // reply when there was one, and that reply classified by
@@ -83,6 +85,9 @@ type Error struct {
 
 // Error returns the stage, the reply and the underlying error.
 func (e *Error) Error() string {
+	if e == nil {
+		return "carrier: <nil>"
+	}
 	stage := stageName(e.Stage)
 	if e.Reply.Code != 0 {
 		return fmt.Sprintf("carrier: %s: %s", stage, e.Reply)

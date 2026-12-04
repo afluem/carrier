@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/netip"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,9 +63,6 @@ func NewMX(t testing.TB, opts ...func(*MX)) *MX {
 	m := &MX{ln: ln, Greeting: "220 mx.example.com ESMTP", Extensions: []string{"PIPELINING", "8BITMIME"}}
 	for _, o := range opts {
 		o(m)
-	}
-	if m.TLS != nil {
-		m.Extensions = append(m.Extensions, "STARTTLS")
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go m.serve()
@@ -202,6 +200,9 @@ func (m *MX) session(c net.Conn) {
 		switch verb {
 		case "EHLO":
 			lines := append([]string{"mx.example.com"}, m.Extensions...)
+			if m.TLS != nil && !slices.Contains(m.Extensions, "STARTTLS") {
+				lines = append(lines, "STARTTLS")
+			}
 			for i := range lines {
 				sep := "-"
 				if i == len(lines)-1 {
@@ -236,7 +237,7 @@ func (m *MX) session(c net.Conn) {
 			m.mu.Unlock()
 			if m.Reply != nil {
 				if r := m.Reply("."); r != "" {
-					if !say(r) {
+					if !say(r) || strings.HasPrefix(r, "421") {
 						return
 					}
 					continue

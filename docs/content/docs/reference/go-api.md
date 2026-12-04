@@ -75,5 +75,5 @@ A separate module, `github.com/afluem/carrier/sqlqueue`
 - `carriertest.Recorder`: an `OnTransition` that keeps transitions.
 - `carriertest.Certificate`: a test CA and server certificate.
 - `carriertest.AnyDestination`: a destination policy that allows
-  127.0.0.1.
+  every address, 127.0.0.1 included.
 - `queuetest.Run`: the contract tests for any `Queue`.

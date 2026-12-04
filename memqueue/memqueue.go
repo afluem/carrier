@@ -89,6 +89,9 @@ func (q *Queue) Len() int {
 // Claim hands out up to max due items, oldest first, each under a new
 // Item.Claim, skipping a domain with PerDomain items in flight.
 func (q *Queue) Claim(_ context.Context, max int) ([]carrier.Item, error) {
+	if max <= 0 {
+		return nil, nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := q.now()

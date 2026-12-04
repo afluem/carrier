@@ -59,7 +59,8 @@ const FormatVersion = 1
 // another, holds the spool.
 var ErrLocked = errors.New("spoolqueue: the spool is open elsewhere")
 
-// ErrClosed is returned by Add, Claim and Record after Close.
+// ErrClosed is returned by Add, Claim and Record after Close, and by Add
+// on a Queue that Open did not return.
 var ErrClosed = errors.New("spoolqueue: closed")
 
 const (
@@ -90,8 +91,9 @@ type Queue struct {
 	// OnRecord, when set, receives each outcome Record stores, once it is
 	// on disk, outside the queue's lock; the Engine records items in
 	// parallel, so it may run from several goroutines at once. A
-	// deferral from a stale claim, or an outcome for an item no longer
-	// queued, stores nothing and does not call it.
+	// deferral from a stale claim or for an item not claimed (its deferral
+	// already stored), or an outcome for an item no longer queued, stores
+	// nothing and does not call it.
 	OnRecord func(carrier.Item, carrier.Outcome)
 	// Now is the queue's clock; nil is time.Now.
 	Now func() time.Time
@@ -273,7 +275,7 @@ func (q *Queue) Close() error {
 	defer q.life.Unlock()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.closed {
+	if q.closed || q.unlock == nil {
 		return nil
 	}
 	q.closed = true
@@ -293,7 +295,7 @@ func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) 
 	q.life.RLock()
 	defer q.life.RUnlock()
 	q.mu.Lock()
-	closed := q.closed
+	closed := q.closed || q.dir == ""
 	q.mu.Unlock()
 	if closed {
 		return carrier.Item{}, ErrClosed

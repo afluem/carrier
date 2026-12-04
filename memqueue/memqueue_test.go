@@ -179,3 +179,13 @@ func TestClaimHandsOutTheOldestDueFirst(t *testing.T) {
 		t.Errorf("claimed %+v, want the item due longest, not the first added", got)
 	}
 }
+
+func TestClaimOfNoItemsTakesNone(t *testing.T) {
+	q := &Queue{}
+	q.Add(item("example.com"))
+	for _, max := range []int{0, -1} {
+		if got, err := q.Claim(context.Background(), max); err != nil || len(got) != 0 {
+			t.Errorf("Claim(%d) = %d items, %v; want none", max, len(got), err)
+		}
+	}
+}

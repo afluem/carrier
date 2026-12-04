@@ -137,7 +137,7 @@ type Override struct {
 var ErrUnknownPath = errors.New("carrier: no such provider or path")
 
 // Override applies o to the paths it names and returns it with its ID. It
-// refuses an override without a reason, without an effect, with a rate
+// refuses an override without an actor or a reason, without an effect, with a rate
 // that is not a number or below MinRate, that does not end within
 // MaxOverride, or whose Provider is unknown (ErrUnknownPath).
 func (e *Engine) Override(o Override) (Override, error) {

@@ -31,8 +31,8 @@ const (
 	// Postfix's smtp_mx_address_limit and smtp_mx_session_limit do.
 	DefaultMaxAddresses = 5
 	DefaultMaxSessions  = 2
-	// RecordTries is how many times Once calls Queue.Record for one
-	// outcome, each within RecordTimeout, before OnRecordError.
+	// RecordTries is how many times Run and Once call Queue.Record for
+	// one outcome, each within RecordTimeout, before OnRecordError.
 	RecordTries     = 3
 	RecordTimeout   = 10 * time.Second
 	DefaultBatch    = 100
@@ -246,7 +246,9 @@ type SessionLog struct {
 // state in its process: two Engines sending from the same address each
 // apply their own.
 type Engine struct {
-	Queue    Queue
+	Queue Queue
+	// Resolver looks up mail hosts and their addresses; nil is
+	// net.DefaultResolver.
 	Resolver Resolver
 	// Dialer is how sessions are opened: Port, TLS, RootCAs, timeouts,
 	// and the HELO of a Source without one. Its LocalAddr and Trace are
@@ -524,7 +526,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 		}
 	}
 	out := Outcome{Source: src}
-	hosts, err := mailHosts(ctx, e.Resolver, item.Domain, e.shuffle)
+	hosts, err := mailHosts(ctx, e.resolver(), item.Domain, e.shuffle)
 	if err != nil {
 		out.Err = asError(err)
 		out.Status, out.Reason = statusOf(out.Err), ReasonDNS
@@ -577,7 +579,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 		if tried >= e.maxAddresses() || opened >= e.maxSessions() {
 			break
 		}
-		addrs, err := e.Resolver.LookupNetIP(ctx, network, host)
+		addrs, err := e.resolver().LookupNetIP(ctx, network, host)
 		if err != nil {
 			out.Err, out.Reason = lookupError("look up "+host, err), ReasonDNS
 			continue
@@ -875,3 +877,10 @@ type deferral struct {
 func (d *deferral) Error() string { return d.err.Error() }
 
 func (d *deferral) Unwrap() error { return d.err }
+
+func (e *Engine) resolver() Resolver {
+	if e.Resolver == nil {
+		return net.DefaultResolver
+	}
+	return e.Resolver
+}

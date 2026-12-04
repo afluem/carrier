@@ -184,7 +184,9 @@ type Transition struct {
 	Rate, NewRate, RateCeiling float64
 	// Signal is the classified failure that caused the change; ClassNone
 	// for a step back up, a pause that ended or an Override.
-	Signal   Signal
+	Signal Signal
+	// Enhanced is the enhanced status code of the reply behind Signal,
+	// such as "4.7.28", when it had one.
 	Enhanced string
 	// Until is when a pause ends.
 	Until time.Time

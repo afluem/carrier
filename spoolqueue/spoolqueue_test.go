@@ -672,3 +672,18 @@ func BenchmarkAddClaimDeliverParallel(b *testing.B) {
 		}
 	})
 }
+
+func TestAQueueNotOpenedRefusesAdd(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var q Queue
+	if _, err := q.Add(context.Background(), carrier.Item{Domain: "example.com"}); !errors.Is(err, ErrClosed) {
+		t.Errorf("Add on a zero Queue = %v, want ErrClosed", err)
+	}
+	if err := q.Close(); err != nil {
+		t.Errorf("Close on a zero Queue = %v", err)
+	}
+	if names, _ := os.ReadDir(dir); len(names) != 0 {
+		t.Errorf("Add on a zero Queue wrote %d files in the working directory", len(names))
+	}
+}

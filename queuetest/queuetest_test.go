@@ -80,7 +80,7 @@ func TestRunOnMutant(t *testing.T) {
 	queuetest.Run(t, func(*testing.T) queuetest.Harness {
 		var mu sync.Mutex
 		var offset time.Duration
-		q := &memqueue.Queue{PerDomain: -1, Now: func() time.Time {
+		q := &memqueue.Queue{Now: func() time.Time {
 			mu.Lock()
 			defer mu.Unlock()
 			return time.Now().Add(offset)

@@ -20,7 +20,9 @@ import (
 	"github.com/afluem/carrier"
 )
 
-// Harness is one empty Queue under test and the way to fill it.
+// Harness is one empty Queue under test and the way to fill it. Run adds
+// each item for a domain of its own, so a cap on the items of one domain
+// in flight does not hold any back.
 type Harness struct {
 	Queue carrier.Queue
 	// Add stores item, due now, and returns the ID the queue gave it.
@@ -202,9 +204,10 @@ func add(t *testing.T, h Harness, n int) []carrier.Item {
 	t.Helper()
 	items := make([]carrier.Item, n)
 	for i := range items {
-		it := carrier.Item{Domain: "example.com", Message: carrier.Message{
+		domain := fmt.Sprintf("d%d.example.com", i)
+		it := carrier.Item{Domain: domain, Message: carrier.Message{
 			From: "sender@example.org",
-			To:   []string{fmt.Sprintf("user%d@example.com", i)},
+			To:   []string{"user@" + domain},
 			Raw:  fmt.Appendf(nil, "Subject: %d\r\n\r\nbody\r\n", i),
 		}}
 		id, err := h.Add(t.Context(), it)
