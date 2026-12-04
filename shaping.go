@@ -76,8 +76,9 @@ type shapingRule struct {
 }
 
 const (
-	googleGuidelines = "https://support.google.com/a/answer/81126"
-	googleErrors     = "https://knowledge.workspace.google.com/admin/support/troubleshooting/gmail-smtp-errors-and-codes"
+	googleGuidelines  = "https://support.google.com/a/answer/81126"
+	outlookPostmaster = "https://substrate.office.com/ip-domain-management-snds/postmaster/troubleshooting"
+	googleErrors      = "https://knowledge.workspace.google.com/admin/support/troubleshooting/gmail-smtp-errors-and-codes"
 )
 
 // shapingRules are tried in order; the first whose enhanced code or token
@@ -89,6 +90,8 @@ var shapingRules = []shapingRule{
 	{name: "yahoo-tss04", tokens: []string{"[TSS04]", "[TS04]"}, class: ClassThrottle, scope: ScopeIP, pause: 2 * time.Hour, source: "practice"},
 	{name: "orange-suspended", tokens: []string{"OFR_999"}, class: ClassThrottle, scope: ScopeIP, pause: 2 * time.Hour, source: "practice"},
 	{name: "outlook-reputation", enhanced: []string{"4.7.650", "4.7.651"}, class: ClassThrottle, scope: ScopeIP, pause: time.Hour, source: "proposal"},
+	{name: "outlook-rate", tokens: []string{"RP-001", "RP-002"}, class: ClassThrottle, scope: ScopeIP, pause: time.Hour, source: "proposal"},
+	{name: "outlook-rp-connections", tokens: []string{"RP-003"}, class: ClassConnection, scope: ScopeIP, source: outlookPostmaster},
 	{name: "outlook-connections", enhanced: []string{"4.7.652"}, class: ClassConnection, scope: ScopeIP, source: "practice"},
 	{name: "orange-connections", tokens: []string{"OFR002_104", "OFR004_104"}, class: ClassConnection, scope: ScopeIP, source: orangePostmaster},
 	{name: "too-many-connections", tokens: []string{"too many connections"}, class: ClassConnection, scope: ScopeIP, source: "practice"},

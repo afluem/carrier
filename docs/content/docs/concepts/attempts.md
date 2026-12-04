@@ -72,9 +72,9 @@ that allows it; tests on 127.0.0.1 pass `carriertest.AnyDestination`.
   ends, and `Close` does not wait for it. A
   `Deliver` after `Close` (a direct send during shutdown) still
   delivers, but keeps no session; a new `Run` keeps them again.
-- `Item.Force` sends an item through the pause the Engine set on its
-  path after a throttle signal and through the path's rate, its ceiling
-  included, as a test send asks. An Override's
+- `Item.Force` sends an item through the pause and the rate cut the
+  Engine set on its path after a throttle signal, as a test send asks.
+  The path's rate ceiling still applies, and so does an Override's
   pause, rate and connection limit still apply: an operator's stop holds.
 
 ## TLS policies

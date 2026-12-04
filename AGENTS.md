@@ -133,9 +133,9 @@ A map of where things live; the doc comments are the reference.
 - `admit` takes the item's rate token after the MX lookup, which names
   the provider, and before any address lookup or session; `refund` gives
   it back when `Engine.Admit` defers.
-- `Item.Force` skips the pause the Engine set after a signal and the
-  path's rate, its ceiling included (`limits.forced`, `admit`,
-  `acquire`), never an Override's pause, rate or connection limit.
+- `Item.Force` skips only the pause and rate the Engine set after a
+  signal (`limits.forced`, `admit`, `acquire`), never the rate ceiling
+  or an Override's pause, rate or connection limit.
 - Automation and overrides only lower a path below its ceilings
   (`Connections`, `Rate`), never above them. An override needs a reason,
   a finite rate of at least `MinRate` and an end within `MaxOverride`;

@@ -517,9 +517,14 @@ func (l limits) binding(until time.Time, rate float64) string {
 	return ""
 }
 
-// forced is the pause and rate a forced item obeys: an override's only.
+// forced is the pause and rate a forced item obeys: an override's pause,
+// and the rate ceiling lowered by an override, without what a signal set.
 func (l limits) forced() (until time.Time, rate float64) {
-	return l.hold, l.holdRate
+	rate = l.ceilRat
+	if l.holdRate > 0 && (rate == 0 || l.holdRate < rate) {
+		rate = l.holdRate
+	}
+	return l.hold, rate
 }
 
 func (l limits) transition(to limits, now time.Time) (Transition, bool) {

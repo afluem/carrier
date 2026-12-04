@@ -22,7 +22,7 @@ func (e *Engine) refund(key poolKey, spent time.Duration) {
 // admit waits for room in the path's rate, each wait up to RateWait. A paused path
 // returns ErrPaused, a rate with no room within RateWait ErrRateLimited,
 // both with the time worth trying again. A forced item obeys only the
-// overrides' pause and rate, and spends no token.
+// overrides' pause, and the rate ceiling lowered by an override.
 func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time, time.Duration, error) {
 	for {
 		e.mu.Lock()

@@ -20,8 +20,8 @@ receiver's documentation, "practice" (what other MTAs ship) or
 
 | Class | Examples | What the path does |
 |---|---|---|
-| `throttle` | Gmail `4.7.28`, Yahoo `[TSS04]`, Outlook `4.7.650` | pauses (10 minutes for Gmail, as Google documents; 2 hours for Yahoo and Orange; 1 hour for Outlook), then restarts at one connection |
-| `connection` | Outlook `4.7.652`, Orange `OFR002_104`, a 4xx greeting, a refused connect | one fewer connection |
+| `throttle` | Gmail `4.7.28`, Yahoo `[TSS04]`, Outlook `4.7.650`, `RP-001` and `RP-002` | pauses (10 minutes for Gmail, as Google documents; 2 hours for Yahoo and Orange; 1 hour for Outlook), then restarts at one connection |
+| `connection` | Outlook `4.7.652` and [`RP-003`](https://substrate.office.com/ip-domain-management-snds/postmaster/troubleshooting), Orange `OFR002_104`, a 4xx greeting, a refused connect | one fewer connection |
 | `deferral` | any other 4xx reply after EHLO | one fewer connection once 20 transactions in 5 minutes are at least half deferred |
 | `recipient` | `4.2.1`, `4.2.2` | nothing: the limit is the recipient's |
 | `authentication` | Gmail `4.7.26` and the like | nothing: SPF, DKIM, DMARC or TLS needs fixing |

@@ -286,9 +286,13 @@ func TestForceSkipsASignalPauseAndRate(t *testing.T) {
 		t.Fatalf("outcome %+v, want the pause", out)
 	}
 	it.Force = true
+	if out := e.Deliver(t.Context(), it); !errors.Is(out.Err, carrier.ErrRateLimited) || out.Reason != carrier.ReasonRate {
+		t.Fatalf("forced item at once: %+v, want deferred by the rate ceiling", out)
+	}
 	for i := range 2 {
+		clk.Add(10 * time.Second)
 		if out := e.Deliver(t.Context(), it); out.Status != carrier.StatusDelivered {
-			t.Fatalf("forced item %d: %+v, want delivered through the signal's pause and rate", i, out)
+			t.Fatalf("forced item %d: %+v, want delivered through the signal's pause at the ceiling's pace, not the cut rate's", i, out)
 		}
 	}
 	if p := path(t, e); p.State != carrier.StatePaused || p.Open != 0 {

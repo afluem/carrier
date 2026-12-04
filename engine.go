@@ -63,9 +63,9 @@ type Item struct {
 	// claim's outcome from the current one's. Empty when the queue does
 	// not fence its claims.
 	Claim string
-	// Force sends the item through the pause the Engine set on its path
-	// after a throttle signal and through the path's rate, its ceiling
-	// (Engine.Rate or the provider's) included, as a test send asks. An
+	// Force sends the item through the pause and the rate cut the Engine
+	// set on its path after a throttle signal, as a test send asks. The
+	// path's rate ceiling (Engine.Rate or the provider's) and an
 	// Override's pause, rate and connection limit still apply.
 	Force bool
 }
