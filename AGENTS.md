@@ -74,7 +74,9 @@ A map of where things live; the doc comments are the reference.
   `sweep` sets `path-pruned`.
 - A change to the contract in `Queue`'s doc changes `queuetest` and
   `memqueue` in the same commit. `Harness.Expire` is optional; its
-  cases skip without it, and `memqueue`'s `TestContract` sets it.
+  cases skip without it, and `memqueue`'s `TestContract` sets it. A new
+  case of `Run` adds, in `queuetest/queuetest_test.go`, a mutant of
+  `memqueue` that breaks the rule and the subtest that must fail on it.
 - A field of `controller`, `rateCtl` or `pool` that a restart must keep
   goes into `PathState` in the same change, and a field that changes
   meaning bumps `SnapshotVersion`; the deferral window and the GCRA
