@@ -30,25 +30,32 @@ Instructions for coding agents working on this repository.
   for new sessions only; `Close`; `handle` delivers
   and calls `record`, which retries `Queue.Record`, then
   `OnRecordError`), `Queue`,
-  `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`, and the
-  session pool (after `Close`, `Engine.closed` makes `release` close
-  every session until `Run`): one `pool` per (`Source.Addr`, provider) with its open
-  count and idle sessions, keyed again by host and address; `acquire`
-  waits on the pool's `wake` channel, which `release` and `observe`
-  close, until `route.startBy` (`AttemptTimeout`, on the Engine clock). Each pool holds the path's `controller` and `rateCtl`; the
+  `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`. The
   overrides live on the Engine (`Engine.overrides`), each holding the
-  paths it names (`Override.holds`); `refresh` combines the pool's
+  paths it names (`Override.holds`); `refresh` combines a pool's
   controllers and the overrides that hold it into `limits` and reports the
   difference from the last `limits` seen as a `Transition`, so every
   change (a signal, a ramp step, a pause or override that ended) is
-  emitted once. `sweep` closes idle sessions past `IdleTimeout` (as
-  `acquire` does on use) through `quit`, in the background, so `Paths`
-  and `Snapshot` never wait on a server; `Close` waits for `quit`, one
-  `CommandTimeout` for all its sessions. `sweep` then forgets a path unused for `PathTTL` with no
-  session, pause or override (`pool.used`, set by `pool`), emitting
-  `path-pruned`; `Run`, `Paths` and `Snapshot` call it. `admit` takes the item's rate token (and returns what it spent, which `refund` gives back when `Engine.Admit` defers) after the MX
+  emitted once; `observe` feeds a result to the controllers and wakes
+  the pool. `admit` takes the item's rate token (and returns what it spent, which `refund` gives back when `Engine.Admit` defers) after the MX
   lookup, which names the provider, and before any address lookup or
   session. `Paths` and `OnTransition` expose the state.
+- `pool.go`: the session pool. One `pool` per (`Source.Addr`, provider)
+  holds the path's `controller` and `rateCtl` and embeds `sessions`
+  (the open count, the idle sessions keyed again by host and address,
+  and the `wake` channel), whose methods (`take`, `put`, `drop`,
+  `expire`, `drain`, `signal`) run under `Engine.mu` and return the
+  sessions to close; `closer` ends them with QUIT in the background and
+  `Close` waits for it, one `CommandTimeout` for all. `acquire` waits on
+  `wake`, which `release`, `observe` and `change` close, until
+  `route.startBy` (`AttemptTimeout`, on the Engine clock); after
+  `Close`, `Engine.closed` makes `release` close every session until
+  `Run`. `sweep` closes idle sessions past `IdleTimeout` (as `acquire`
+  does on use), so `Paths` and `Snapshot` never wait on a server, then
+  forgets a path unused for `PathTTL` with no session, pause or
+  override (`pool.used`, set by `Engine.pool`), emitting `path-pruned`;
+  `Run`, `Paths` and `Snapshot` call it. `pool_internal_test.go` tests
+  `sessions` and `closer` without an Engine.
 - `shaping.go`: `Classify` and the ordered `shapingRules` (enhanced
   codes, then tokens), `Signal`, `Class`, `Scope`, `State`,
   `Transition`, `PathStatus`, and `controller`, the adaptive limit of one

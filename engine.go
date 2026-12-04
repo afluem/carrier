@@ -353,31 +353,8 @@ type Engine struct {
 	overrides []Override
 	// omu orders the writes to overrides, so a Key is looked up and
 	// applied in one step.
-	omu sync.Mutex
-	// qmu guards quitting, the sessions closing in the background, and
-	// quitDone, closed when the last of them is.
-	qmu      sync.Mutex
-	quitting int
-	quitDone chan struct{}
-}
-
-type poolKey struct {
-	source   netip.Addr
-	provider string
-}
-
-type pool struct {
-	open    int
-	idle    []*conn
-	wake    chan struct{}
-	ctl     controller
-	rate    rateCtl
-	seen    limits
-	seenSet bool
-	// held are the overrides that held the path at the last refresh, to
-	// tell an expiry.
-	held []Override
-	used time.Time
+	omu    sync.Mutex
+	closer closer
 }
 
 // route is where the attempts of one item leave from and under which
@@ -389,31 +366,6 @@ type route struct {
 	force  bool
 	// startBy is the latest time a transaction may start.
 	startBy time.Time
-}
-
-type conn struct {
-	s    *Session
-	host string
-	addr netip.Addr
-	uses int
-	used time.Time
-
-	mu  sync.Mutex
-	log *SessionLog
-}
-
-func (c *conn) line(from, text string, took time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.log != nil {
-		c.log.Lines = append(c.log.Lines, Line{From: from, Text: text, Took: took})
-	}
-}
-
-func (c *conn) setLog(l *SessionLog) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.log = l
 }
 
 // Run delivers until ctx ends, then waits for the items in flight and
@@ -533,47 +485,11 @@ func (e *Engine) Close() {
 	e.closed = true
 	var idle []*conn
 	for _, p := range e.pools {
-		idle = append(idle, p.idle...)
-		p.open -= len(p.idle)
-		p.idle = nil
+		idle = append(idle, p.drain()...)
 	}
 	e.mu.Unlock()
-	e.quit(idle...)
-	e.qmu.Lock()
-	if e.quitting == 0 {
-		e.qmu.Unlock()
-		return
-	}
-	if e.quitDone == nil {
-		e.quitDone = make(chan struct{})
-	}
-	done := e.quitDone
-	e.qmu.Unlock()
-	<-done
-}
-
-// quit ends each session with QUIT in the background, each within its
-// CommandTimeout, so a server that never answers QUIT holds neither the
-// item's outcome nor the other sessions; Close waits for them.
-func (e *Engine) quit(cs ...*conn) {
-	if len(cs) == 0 {
-		return
-	}
-	e.qmu.Lock()
-	e.quitting += len(cs)
-	e.qmu.Unlock()
-	for _, c := range cs {
-		go func() {
-			_ = c.s.Close()
-			e.qmu.Lock()
-			defer e.qmu.Unlock()
-			e.quitting--
-			if e.quitting == 0 && e.quitDone != nil {
-				close(e.quitDone)
-				e.quitDone = nil
-			}
-		}()
-	}
+	e.closer.quit(idle...)
+	e.closer.wait()
 }
 
 // Deliver makes one attempt at item: its Source from Route, the mail
@@ -801,75 +717,6 @@ func (e *Engine) session(ctx context.Context, r route, host string, addr netip.A
 	}
 }
 
-// acquire returns an idle session to addr of host, or nil with a slot to
-// open one. A full pool closes an idle session to another address, else
-// waits until a session is released, until startBy (ErrAttemptTimeout).
-// A paused path returns ErrPaused.
-func (e *Engine) acquire(ctx context.Context, key poolKey, host string, addr netip.Addr, fresh, force, verified bool, startBy time.Time) (*conn, error) {
-	for {
-		left := startBy.Sub(e.now())
-		if left <= 0 {
-			return nil, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ErrAttemptTimeout}
-		}
-		var stale []*conn
-		e.mu.Lock()
-		p := e.pool(key)
-		now := e.now()
-		l, ts := e.refresh(p, key, now)
-		until := l.until
-		if force {
-			until, _ = l.forced()
-		}
-		if !until.IsZero() {
-			e.mu.Unlock()
-			e.emit(key, ts)
-			return nil, pausedError(until, l.binding(until, 0))
-		}
-		kept := p.idle[:0]
-		for _, c := range p.idle {
-			if now.Sub(c.used) >= e.idleTimeout() {
-				stale = append(stale, c)
-				p.open--
-				continue
-			}
-			kept = append(kept, c)
-		}
-		p.idle = kept
-		var got *conn
-		slot := false
-		for i, c := range p.idle {
-			if !fresh && c.host == host && c.addr == addr && (!verified || c.s.Verified()) {
-				got = c
-				p.idle = append(p.idle[:i], p.idle[i+1:]...)
-				break
-			}
-		}
-		switch {
-		case got != nil:
-		case p.open < l.conns:
-			p.open++
-			slot = true
-		case len(p.idle) > 0:
-			stale = append(stale, p.idle[0])
-			p.idle = p.idle[1:]
-			slot = true
-		}
-		wake := p.wake
-		e.mu.Unlock()
-		e.emit(key, ts)
-		e.quit(stale...)
-		if got != nil || slot {
-			return got, nil
-		}
-		select {
-		case <-wake:
-		case <-e.after(left):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-
 // refund gives back the spent part of the path's rate that admit took
 // for an item that did not go.
 func (e *Engine) refund(key poolKey, spent time.Duration) {
@@ -912,30 +759,6 @@ func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time,
 		case <-ctx.Done():
 			return time.Time{}, 0, &Error{Stage: bounce.StageConnect, Temporary: true, Err: ctx.Err()}
 		}
-	}
-}
-
-// release gives a session back: kept idle when keep holds, it has
-// messages left and the path's limit has room for it, else closed. A nil
-// c gives back the slot of a failed connection.
-func (e *Engine) release(key poolKey, c *conn, keep bool) {
-	e.mu.Lock()
-	p := e.pool(key)
-	now := e.now()
-	l, ts := e.refresh(p, key, now)
-	closing := c != nil && !(keep && !e.closed && c.s.Usable() && c.uses < e.messagesPerSession(key) && p.open <= l.conns && l.state != StatePaused)
-	if c != nil && !closing {
-		c.used = now
-		p.idle = append(p.idle, c)
-	} else {
-		p.open--
-	}
-	close(p.wake)
-	p.wake = make(chan struct{})
-	e.mu.Unlock()
-	e.emit(key, ts)
-	if closing {
-		e.quit(c)
 	}
 }
 
@@ -1036,8 +859,7 @@ func (e *Engine) observe(key poolKey, delivered bool, err *Error) {
 		}
 	}
 	if len(ts) > 0 {
-		close(p.wake)
-		p.wake = make(chan struct{})
+		p.signal()
 	}
 	e.mu.Unlock()
 	e.emit(key, before)
@@ -1180,76 +1002,6 @@ func reasonOf(out Outcome) (Reason, string) {
 		return ReasonRefused, ""
 	}
 	return ReasonSession, ""
-}
-
-func (e *Engine) pool(key poolKey) *pool {
-	if e.pools == nil {
-		e.pools = map[poolKey]*pool{}
-	}
-	p, ok := e.pools[key]
-	if !ok {
-		p = &pool{wake: make(chan struct{})}
-		e.pools[key] = p
-	}
-	p.used = e.now()
-	return p
-}
-
-// sweepEvery is the least time between two sweeps from Run or Once.
-const sweepEvery = time.Minute
-
-// sweep closes the idle sessions past IdleTimeout and forgets the paths
-// unused for PathTTL with no session, pause or override left, at most
-// once per sweepEvery unless always, and emits their transitions.
-func (e *Engine) sweep(always bool) {
-	type gone struct {
-		key poolKey
-		ts  []Transition
-	}
-	var out []gone
-	var stale []*conn
-	e.mu.Lock()
-	now := e.now()
-	if always || now.Sub(e.swept) >= sweepEvery {
-		e.swept = now
-		ttl := e.PathTTL
-		if ttl <= 0 {
-			ttl = DefaultPathTTL
-		}
-		for k, p := range e.pools {
-			kept := p.idle[:0]
-			for _, c := range p.idle {
-				if now.Sub(c.used) >= e.idleTimeout() {
-					stale = append(stale, c)
-					p.open--
-					continue
-				}
-				kept = append(kept, c)
-			}
-			p.idle = kept
-			if p.open > 0 || now.Sub(p.used) < ttl {
-				continue
-			}
-			_, ts := e.refresh(p, k, now)
-			if len(p.held) > 0 || now.Before(p.ctl.until) {
-				out = append(out, gone{key: k, ts: ts})
-				continue
-			}
-			if p.seenSet {
-				fresh := &pool{}
-				t := p.seen.diff(fresh.limits(now, e.ceiling(k), e.rateCeiling(k), nil), now)
-				t.Cause = CausePathPruned
-				ts = append(ts, t)
-			}
-			delete(e.pools, k)
-			out = append(out, gone{key: k, ts: ts})
-		}
-	}
-	e.mu.Unlock()
-	e.quit(stale...)
-	for _, g := range out {
-		e.emit(g.key, g.ts)
-	}
 }
 
 func (e *Engine) provider(domain string, hosts []string) string {

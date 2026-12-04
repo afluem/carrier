@@ -422,8 +422,7 @@ func (e *Engine) change(holds func(poolKey) bool, o Override, cause Cause, actor
 		t := steps[i].from.diff(to, now)
 		t.Cause, t.Actor, t.Override, t.Reason = cause, actor, o.ID, reason
 		steps[i].t = []Transition{t}
-		close(p.wake)
-		p.wake = make(chan struct{})
+		p.signal()
 	}
 	e.mu.Unlock()
 	slices.SortFunc(steps, func(a, b step) int {
