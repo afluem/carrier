@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.0](https://github.com/afluem/carrier/compare/v0.4.2...v0.5.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* refuse undeliverable items and engine misconfiguration early
+* enforce rate ceiling on forced items and add Outlook RP rules
+* read smtp replies by class, keep valid mx records, api
+
+### Added
+
+* refuse undeliverable items and engine misconfiguration early ([a651bb4](https://github.com/afluem/carrier/commit/a651bb458e31b56a149851c1b4a8af434648d4a2))
+
+
+### Fixed
+
+* enforce rate ceiling on forced items and add Outlook RP rules ([c021821](https://github.com/afluem/carrier/commit/c021821313d9b219ee730a208fc3b69f97d7ba78))
+* guard zero values and align test helpers with their docs ([8841f2f](https://github.com/afluem/carrier/commit/8841f2fa889ee884cc6cebc714a1fec235ad5f33))
+* read smtp replies by class, keep valid mx records, api ([71b2e78](https://github.com/afluem/carrier/commit/71b2e785420c36fe62f172754e2ba9abae838def))
+
 ## [0.4.2](https://github.com/afluem/carrier/compare/v0.4.1...v0.4.2) (2026-12-04)
 
 

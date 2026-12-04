@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/afluem/carrier/compare/sqlqueue/v0.1.2...sqlqueue/v0.2.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* read smtp replies by class, keep valid mx records, api
+
+### Fixed
+
+* read smtp replies by class, keep valid mx records, api ([71b2e78](https://github.com/afluem/carrier/commit/71b2e785420c36fe62f172754e2ba9abae838def))
+
 ## [0.1.2](https://github.com/afluem/carrier/compare/sqlqueue/v0.1.1...sqlqueue/v0.1.2) (2026-12-04)
 
 
