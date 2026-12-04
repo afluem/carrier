@@ -73,3 +73,65 @@ func Site(hosts []string) string {
 	slices.Sort(s)
 	return strings.Join(slices.Compact(s), ",")
 }
+
+func (e *Engine) ceiling(key poolKey) int {
+	if e.Connections != nil {
+		if n := e.Connections(key.source, key.provider); n > 0 {
+			return n
+		}
+	}
+	if p, ok := e.known(key.provider); ok && p.Connections > 0 {
+		return p.Connections
+	}
+	return DefaultConnections
+}
+
+func (e *Engine) rateCeiling(key poolKey) float64 {
+	if e.Rate != nil {
+		if r := e.Rate(key.source, key.provider); r > 0 {
+			return r
+		}
+	}
+	if p, ok := e.known(key.provider); ok {
+		return max(0, p.Rate)
+	}
+	return 0
+}
+
+func (e *Engine) providers() []Provider {
+	if e.Providers == nil {
+		return DefaultProviders
+	}
+	return e.Providers
+}
+
+// known returns the provider named name.
+func (e *Engine) known(name string) (Provider, bool) {
+	i := slices.IndexFunc(e.providers(), func(p Provider) bool { return p.Name == name })
+	if i < 0 {
+		return Provider{}, false
+	}
+	return e.providers()[i], true
+}
+
+func (e *Engine) provider(domain string, hosts []string) string {
+	if e.Provider != nil {
+		if name := e.Provider(domain, hosts); name != "" {
+			return name
+		}
+	}
+	if p, ok := ProviderOf(e.providers(), hosts); ok {
+		return p.Name
+	}
+	return Site(hosts)
+}
+
+func (e *Engine) messagesPerSession(key poolKey) int {
+	if p, ok := e.known(key.provider); ok && p.MessagesPerSession > 0 {
+		return p.MessagesPerSession
+	}
+	if e.MessagesPerSession > 0 {
+		return e.MessagesPerSession
+	}
+	return DefaultMessagesPerSession
+}

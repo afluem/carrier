@@ -30,7 +30,9 @@ Instructions for coding agents working on this repository.
   for new sessions only; `Close`; `handle` delivers
   and calls `record`, which retries `Queue.Record`, then
   `OnRecordError`), `Queue`,
-  `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`. The
+  `Item`, `Source`, `Outcome`, `Status`, `SessionLog`, `Line`, `reasonOf`,
+  `Clock`, `DeferUntil`, and the Engine's defaults.
+- `path.go`: the shaping state of a path at run time. The
   overrides live on the Engine (`Engine.overrides`), each holding the
   paths it names (`Override.holds`); `refresh` combines a pool's
   controllers and the overrides that hold it into `limits` and reports the
@@ -39,7 +41,9 @@ Instructions for coding agents working on this repository.
   emitted once; `observe` feeds a result to the controllers and wakes
   the pool. `admit` takes the item's rate token (and returns what it spent, which `refund` gives back when `Engine.Admit` defers) after the MX
   lookup, which names the provider, and before any address lookup or
-  session. `Paths` and `OnTransition` expose the state.
+  session; a pause or a rate with no room fails as `pauseError` or
+  `rateError`, which `reasonOf` reads. `Paths` (with `status`) and
+  `OnTransition` (through `emit`) expose the state.
 - `pool.go`: the session pool. One `pool` per (`Source.Addr`, provider)
   holds the path's `controller` and `rateCtl` and embeds `sessions`
   (the open count, the idle sessions keyed again by host and address,
@@ -65,7 +69,8 @@ Instructions for coding agents working on this repository.
   host must match a suffix), `Site` (the name of an unmatched MX set).
   `Engine.provider` picks the path's provider after `MailHosts`;
   `ceiling`, `rateCeiling` and `messagesPerSession` read the Engine's
-  functions, then the provider, then the defaults.
+  functions, then the provider (`known`, by name in `providers`), then
+  the defaults.
 - `limits.go`: `rateCtl` (cut and ramp; `observe` cuts once per signal
   pause, skipping a throttle that arrives while `ctl.until` is ahead), `take` (GCRA), `Override`,
   `Engine.Override`, `PreviewOverride` (under `omu`, like a write; the same checks, then `status`
