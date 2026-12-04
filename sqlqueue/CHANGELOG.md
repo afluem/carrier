@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/afluem/carrier/compare/sqlqueue/v0.1.1...sqlqueue/v0.1.2) (2026-12-04)
+
+
+### Fixed
+
+* **queue:** db clock for leases, no writes after close ([b748bf0](https://github.com/afluem/carrier/commit/b748bf0e0352c2bd96aaaaf25b15d9e5bd127273))
+
 ## [0.1.1](https://github.com/afluem/carrier/compare/sqlqueue/v0.1.0...sqlqueue/v0.1.1) (2026-12-03)
 
 

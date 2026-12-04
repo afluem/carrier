@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.2](https://github.com/afluem/carrier/compare/v0.4.1...v0.4.2) (2026-12-04)
+
+
+### Fixed
+
+* **queue:** db clock for leases, no writes after close ([b748bf0](https://github.com/afluem/carrier/commit/b748bf0e0352c2bd96aaaaf25b15d9e5bd127273))
+
+
+### Performance
+
+* **spoolqueue:** read item files in parallel at Open ([b8f7acf](https://github.com/afluem/carrier/commit/b8f7acfb3da8e545fe58d752f879c22d71dcb76e))
+
 ## [0.4.1](https://github.com/afluem/carrier/compare/v0.4.0...v0.4.1) (2026-12-03)
 
 
