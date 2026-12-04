@@ -684,3 +684,28 @@ func TestAQueueNotOpenedRefusesAdd(t *testing.T) {
 		t.Errorf("Add on a zero Queue wrote %d files in the working directory", len(names))
 	}
 }
+
+func TestAddRefusesAnItemThatFailsCheck(t *testing.T) {
+	dir := t.TempDir()
+	q, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	for _, it := range []carrier.Item{
+		{Message: carrier.Message{To: []string{"b@example.com"}}},
+		{Domain: "example.com"},
+		{Domain: "example.com", Message: carrier.Message{To: []string{"b@example.net"}}},
+	} {
+		if got, err := q.Add(context.Background(), it); !errors.Is(err, carrier.ErrItem) || got.ID != "" {
+			t.Errorf("Add(%+v) = %+v, %v; want ErrItem", it, got, err)
+		}
+	}
+	if q.Len() != 0 {
+		t.Errorf("Len = %d, want 0", q.Len())
+	}
+	names, err := filepath.Glob(filepath.Join(dir, "*.msg"))
+	if err != nil || len(names) != 0 {
+		t.Errorf("files %v, %v; want none", names, err)
+	}
+}

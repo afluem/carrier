@@ -8,7 +8,49 @@ description: Test a program that uses carrier without mail servers, DNS or waiti
 
 Package `carriertest` is the harness carrier's own tests run on, for a
 program to test what it does with carrier without mail servers, DNS or
-waiting:
+waiting. A complete test of a delivery:
+
+```go
+func TestDelivers(t *testing.T) {
+	mx := carriertest.NewMX(t)
+	var got carrier.Outcome
+	q := &memqueue.Queue{OnRecord: func(_ context.Context, _ carrier.Item, out carrier.Outcome) {
+		got = out
+	}}
+	_, err := q.Add(t.Context(), carrier.Item{Domain: "example.com", Message: carrier.Message{
+		From: "bounces@mail.example.org",
+		To:   []string{"user@example.com"},
+		Raw:  []byte("Subject: Hello\r\n\r\nHello.\r\n"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &carrier.Engine{
+		Queue: q,
+		Resolver: carriertest.Resolver{
+			MX: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}},
+			IP: map[string][]netip.Addr{"mx.example.com": {netip.MustParseAddr("192.0.2.25")}},
+		},
+		Dialer:      carrier.Dialer{HELO: "o1.example.org", DialContext: mx.Dial},
+		Destination: carriertest.AnyDestination,
+	}
+	defer e.Close()
+	if n, err := e.Once(t.Context()); n != 1 || err != nil {
+		t.Fatalf("Once = %d, %v", n, err)
+	}
+	if got.Status != carrier.StatusDelivered || mx.Count("MAIL") != 1 {
+		t.Errorf("%s %s %v", got.Status, got.Reason, got.Err)
+	}
+}
+```
+
+`Once` returns when every claimed item is recorded, so the test reads
+the outcome with no wait. `ExampleEngine` on pkg.go.dev is the same
+setup outside a test, on `carriertest.StartMX`, which needs no
+`testing.TB` and suits a dry run of a sender from `main`.
+
+A throttle reply, a fake clock and the transitions it causes, on the
+same Engine:
 
 ```go
 mx := carriertest.NewMX(t, func(m *carriertest.MX) {

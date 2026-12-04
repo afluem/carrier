@@ -69,8 +69,12 @@ type entry struct {
 }
 
 // Add stores item, due now, and returns it with the ID the queue gave it.
-// It never fails; the error matches the other queues' Add.
+// It refuses an item that carrier.Item.Check refuses, with that error
+// (carrier.ErrItem), and stores nothing then.
 func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) {
+	if err := item.Check(); err != nil {
+		return carrier.Item{}, err
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.items == nil {

@@ -23,9 +23,9 @@ A map of where things live; the doc comments are the reference.
   `replyLimit` caps each reply at `MaxReply`.
 - `mx.go`: `Resolver`, `MailHosts`.
 - `destination.go`: `PublicOnly`, the default of `Engine.Destination`.
-- `engine.go`: `Engine`, `Queue`, `Item`, `Outcome`, `reasonOf`, and the
-  delivery loop (`Run`, `Once`, `Deliver`, `attempt`, `session`,
-  `record`).
+- `engine.go`: `Engine`, `Queue`, `Item` and `Item.Check`, `Outcome`,
+  `reasonOf`, and the delivery loop (`Run`, `Once`, `check`, `Deliver`,
+  `attempt`, `session`, `record`).
 - `path.go`: the run-time state of a path, a `Source.Addr` and a
   provider: `refresh`, `observe`, `admit`, `Paths`.
 - `pool.go`: the sessions of each path: `sessions`, `closer`, `acquire`,
@@ -45,8 +45,9 @@ A map of where things live; the doc comments are the reference.
   only.
 - `sqlqueue/`: the `Queue` on PostgreSQL 13+, its own Go module.
 - `carriertest/`: the public test harness: `MX` (a scripted SMTP server
-  on 127.0.0.1 or in memory through `MX.Dial`), `Resolver`, `Clock`,
-  `Recorder`, `Certificate`.
+  on 127.0.0.1 or in memory through `MX.Dial`; `NewMX` in a test,
+  `StartMX` outside one), `Resolver`, `Clock`, `Recorder`,
+  `Certificate`.
 - Test helpers: `engine_test.go` (`memQueue`, `engine`),
   `shaping_test.go` (`newClock`, `path`), `session_test.go` (`dialer`,
   `certificate`); `scenario_test.go` runs a throttle, pause and ramp
@@ -117,6 +118,13 @@ A map of where things live; the doc comments are the reference.
 - `deliver` checks each address with `Engine.Destination` before
   `attempt`, so a refused one opens no session and feeds no controller,
   and `Classify` gives it no signal.
+- `Item.Check` is the one place that says an item can never be
+  delivered (`ErrItem`): `deliver` bounces on it before `Route`, with
+  `ReasonInvalid`, and the `Add` of `memqueue` and `spoolqueue` returns
+  it; `sqlqueue` takes it once it requires a carrier that has it. A
+  misconfiguration fails where the caller reads it: `Run` and `Once`
+  return it (`check`), an error names the field to set, and a default
+  that costs reputation (no HELO name) logs a warning once.
 - Fetching and caching a TLS policy belong to the caller
   (`Engine.TLSPolicy`). Under an enforced policy `deliver` keeps only
   the hosts it names, `session` dials with `TLSRequired`, and `acquire`
@@ -210,7 +218,11 @@ A map of where things live; the doc comments are the reference.
 - A behavior change updates the page that describes it under
   `docs/content/docs/` (`concepts/`, `guides/`, `reference/`,
   `project/`); the README stays an overview with links to the site.
-  `params.llms` in `docs/hugo.yaml` feeds `llms.txt`. Update the site
+  `params.llms` in `docs/hugo.yaml` feeds `llms.txt`. The module ships
+  without `docs/`, so what an agent that uses carrier must know is also
+  in the package doc of `carrier.go`, which changes with
+  `params.llms.instructions`, and in an `Example` with `// Output:`
+  (`example_test.go`), which `just check` runs. Update the site
   template with `go run github.com/gohugoio/hugo@v0.170.1 mod get -u`
   in `docs/`.
 - Doc comments on declarations; no comments inside function bodies

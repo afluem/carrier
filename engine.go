@@ -52,10 +52,25 @@ type Source struct {
 	HELO string
 }
 
+// ErrItem is the error of Item.Check: the item can never be delivered as
+// it is. The shipped queues return it from Add, and Deliver bounces the
+// item with ReasonInvalid before any lookup or session.
+var ErrItem = errors.New("carrier: invalid item")
+
+// ErrNoQueue is what Run and Once return when Engine.Queue is nil.
+var ErrNoQueue = errors.New("carrier: Engine.Queue is nil")
+
 // Item is one queued message to the recipients of one domain.
 type Item struct {
-	ID      string
-	Domain  string
+	// ID is the queue's name for the item; Add of the shipped queues sets
+	// it, and the Engine only hands it back to Record and the log.
+	ID string
+	// Domain is the recipient domain, the part after the "@" of every
+	// address in Message.To: the Engine looks up its mail hosts, and it
+	// names the item's provider and path. A message to recipients of
+	// several domains is one Item for each domain.
+	Domain string
+	// Message is the envelope and the message as it goes on the wire.
 	Message Message
 	// Claim is the queue's token for this claim of the item: Queue.Claim
 	// sets it, a later claim of the same item gets another, and the Engine
@@ -68,6 +83,46 @@ type Item struct {
 	// path's rate ceiling (Engine.Rate or the provider's) and an
 	// Override's pause, rate and connection limit still apply.
 	Force bool
+}
+
+// Check reports why the item can never be delivered, as an error that
+// wraps ErrItem and names the field to fix: an empty Domain, no
+// recipient, or a recipient of another domain than Domain. The
+// comparison ignores case and a trailing dot; a recipient without "@" is
+// left to Session.Send (ErrAddress), and a pair with an
+// internationalized name (non-ASCII or an "xn--" label) on either side
+// is not compared.
+func (it Item) Check() error {
+	if it.Domain == "" {
+		return fmt.Errorf("%w: Item.Domain is empty; set it to the recipients' domain", ErrItem)
+	}
+	if len(it.Message.To) == 0 {
+		return fmt.Errorf("%w: Item.Message.To is empty", ErrItem)
+	}
+	domain := strings.TrimSuffix(it.Domain, ".")
+	for _, to := range it.Message.To {
+		i := strings.LastIndexByte(to, '@')
+		if i < 0 {
+			continue
+		}
+		d := strings.TrimSuffix(to[i+1:], ".")
+		if strings.EqualFold(d, domain) || international(d) || international(domain) {
+			continue
+		}
+		return fmt.Errorf("%w: recipient %q is not of Item.Domain %q; queue one Item for each recipient domain", ErrItem, to, it.Domain)
+	}
+	return nil
+}
+
+// international reports whether name has a non-ASCII byte or an A-label,
+// so that it may equal a name spelled another way.
+func international(name string) bool {
+	for i := range len(name) {
+		if name[i] >= 0x80 {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(name), "xn--")
 }
 
 // Queue holds the items an Engine delivers. Package queuetest checks an
@@ -131,7 +186,9 @@ const (
 	// domain (ErrPolicyHosts).
 	ReasonPolicy Reason = "tls-policy"
 	// ReasonInvalid: an address or the HELO name cannot go in an SMTP
-	// command (ErrAddress), or the message holds a bare CR (ErrBareCR).
+	// command (ErrAddress), the message holds a bare CR (ErrBareCR), or
+	// the item has no Domain, no recipient or a recipient of another
+	// domain (ErrItem).
 	ReasonInvalid Reason = "invalid"
 	// ReasonDestination: Engine.Destination refused every address of the
 	// domain's mail hosts (ErrDestination), such as an MX pointing at a
@@ -173,7 +230,10 @@ type Outcome struct {
 	// Result is the server's answer when the message was delivered, and
 	// the recipients the last transaction refused whatever the status.
 	Result Result
-	// Err is the failure that decided a bounce or a deferral.
+	// Err is the failure that decided a bounce or a deferral, nil when
+	// delivered. It is a pointer, not an error value: compare it with nil
+	// before assigning or returning it as an error, since a nil *Error in
+	// an error is not nil.
 	Err *Error
 	// Source is where the attempt left from.
 	Source Source
@@ -386,6 +446,8 @@ type Engine struct {
 	// applied in one step.
 	omu    sync.Mutex
 	closer closer
+	// helo warns once about an attempt with no HELO name.
+	helo sync.Once
 }
 
 // route is where the attempts of one item leave from and under which
@@ -407,8 +469,13 @@ type route struct {
 // to Batch items in flight and claims more once
 // half of them are done, so a slow item holds only its own place; when
 // the queue has fewer than it asked for, it claims again after Interval.
-// It keeps sessions for reuse again, after an earlier Close.
+// It keeps sessions for reuse again, after an earlier Close. It returns
+// at once with ErrNoQueue when Queue is nil, and with an error that wraps
+// ErrAddress when Dialer.HELO cannot go in EHLO.
 func (e *Engine) Run(ctx context.Context) error {
+	if err := e.check(); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	e.closed = false
 	e.mu.Unlock()
@@ -462,8 +529,12 @@ func (e *Engine) Run(ctx context.Context) error {
 // Once claims up to Batch items, delivers them at once and records each
 // outcome. It returns how many items it claimed, once all are recorded.
 // Like Run, it first closes the idle sessions past IdleTimeout and
-// forgets the paths unused for PathTTL, at most once a minute.
+// forgets the paths unused for PathTTL, at most once a minute. It refuses
+// the same Engine as Run does, with the same errors.
 func (e *Engine) Once(ctx context.Context) (int, error) {
+	if err := e.check(); err != nil {
+		return 0, err
+	}
 	e.sweep(false)
 	items, err := e.Queue.Claim(ctx, e.batch())
 	if err != nil {
@@ -475,6 +546,17 @@ func (e *Engine) Once(ctx context.Context) (int, error) {
 	}
 	wg.Wait()
 	return len(items), nil
+}
+
+// check reports a configuration Run and Once cannot work with.
+func (e *Engine) check() error {
+	if e.Queue == nil {
+		return ErrNoQueue
+	}
+	if e.Dialer.HELO != "" && !validHELO(e.Dialer.HELO) {
+		return fmt.Errorf("%w: Engine.Dialer.HELO %q", ErrAddress, e.Dialer.HELO)
+	}
+	return nil
 }
 
 // handle delivers it and records its outcome.
@@ -544,6 +626,9 @@ func (e *Engine) Deliver(ctx context.Context, item Item) Outcome {
 
 func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 	start := e.now()
+	if err := item.Check(); err != nil {
+		return Outcome{Status: StatusBounced, Reason: ReasonInvalid, Err: &Error{Stage: bounce.StageConnect, Err: err}}
+	}
 	var src Source
 	if e.Route != nil {
 		var err error
@@ -619,7 +704,7 @@ func (e *Engine) deliver(ctx context.Context, item Item) Outcome {
 			if !e.destination(addr) {
 				if len(out.Sessions) == 0 {
 					out.Status, out.Reason = StatusDeferred, ""
-					out.Err = &Error{Stage: bounce.StageConnect, Temporary: true, Session: true, Err: fmt.Errorf("%w: %s of %s", ErrDestination, addr, host)}
+					out.Err = &Error{Stage: bounce.StageConnect, Temporary: true, Session: true, Err: fmt.Errorf("%w: %s of %s; Engine.Destination decides, nil is PublicOnly", ErrDestination, addr, host)}
 				}
 				continue
 			}
@@ -726,6 +811,11 @@ func (e *Engine) session(ctx context.Context, r route, host string, addr netip.A
 		d.LocalAddr, d.TLS, d.Trace = src.Local, mode, c.line
 		if src.HELO != "" {
 			d.HELO = src.HELO
+		}
+		if d.HELO == "" {
+			e.helo.Do(func() {
+				e.log().Warn("carrier: no HELO name; EHLO sends the system host name, which receivers check against the reverse DNS of the sending address", "set", "Engine.Dialer.HELO or Source.HELO", "helo", d.withDefaults().HELO)
+			})
 		}
 		s, err := d.Dial(ctx, host, addr)
 		if err == nil {

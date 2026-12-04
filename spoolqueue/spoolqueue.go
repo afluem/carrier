@@ -292,7 +292,8 @@ func (q *Queue) Len() int {
 }
 
 // Add stores item, due now, on disk and returns it with the ID the queue
-// gave it.
+// gave it. It refuses an item that carrier.Item.Check refuses, with that
+// error (carrier.ErrItem), and writes nothing then.
 func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) {
 	q.life.RLock()
 	defer q.life.RUnlock()
@@ -301,6 +302,9 @@ func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) 
 	q.mu.Unlock()
 	if closed {
 		return carrier.Item{}, ErrClosed
+	}
+	if err := item.Check(); err != nil {
+		return carrier.Item{}, err
 	}
 	id := newID()
 	now := q.now()

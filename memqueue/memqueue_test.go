@@ -2,6 +2,7 @@ package memqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -196,4 +197,20 @@ func add(t *testing.T, q *Queue, it carrier.Item) carrier.Item {
 		t.Fatal(err)
 	}
 	return it
+}
+
+func TestAddRefusesAnItemThatFailsCheck(t *testing.T) {
+	var q Queue
+	for _, it := range []carrier.Item{
+		{Message: carrier.Message{To: []string{"b@example.com"}}},
+		{Domain: "example.com"},
+		{Domain: "example.com", Message: carrier.Message{To: []string{"b@example.net"}}},
+	} {
+		if got, err := q.Add(context.Background(), it); !errors.Is(err, carrier.ErrItem) || got.ID != "" {
+			t.Errorf("Add(%+v) = %+v, %v; want ErrItem", it, got, err)
+		}
+	}
+	if q.Len() != 0 {
+		t.Errorf("Len = %d, want 0", q.Len())
+	}
 }

@@ -56,17 +56,28 @@ type MX struct {
 // NewMX starts an MX with opts applied, closed when t ends.
 func NewMX(t testing.TB, opts ...func(*MX)) *MX {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	m, err := StartMX(opts...)
 	if err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	return m
+}
+
+// StartMX starts an MX with opts applied, as NewMX does, for a program
+// with no test at hand: an example, or a dry run of a sender against a
+// scripted server. The caller closes it.
+func StartMX(opts ...func(*MX)) (*MX, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
 	}
 	m := &MX{ln: ln, Greeting: "220 mx.example.com ESMTP", Extensions: []string{"PIPELINING", "8BITMIME"}}
 	for _, o := range opts {
 		o(m)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
 	go m.serve()
-	return m
+	return m, nil
 }
 
 // Addr is the address MX listens on, 127.0.0.1.

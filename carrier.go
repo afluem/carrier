@@ -10,6 +10,72 @@
 // Every failure is an *Error with the stage it happened at, the server's
 // reply when there was one, and that reply classified by
 // github.com/afluem/bounce.
+//
+// # Running an Engine
+//
+// Pick a Queue, add items, run:
+//
+//	q, err := spoolqueue.Open("/var/spool/carrier") // durable, one process per directory
+//	if err != nil {
+//		return err
+//	}
+//	defer q.Close()
+//	q.OnRecord = func(_ context.Context, it carrier.Item, out carrier.Outcome) {
+//		log.Println(it.ID, out.Status, out.Reason)
+//	}
+//	_, err = q.Add(ctx, carrier.Item{Domain: "example.com", Message: carrier.Message{
+//		From: "bounces@mail.example.org",
+//		To:   []string{"user@example.com"},
+//		Raw:  raw,
+//	}})
+//	e := &carrier.Engine{
+//		Queue:    q,
+//		Resolver: net.DefaultResolver,
+//		Dialer:   carrier.Dialer{HELO: "o1.mail.example.org"},
+//	}
+//	err = e.Run(ctx)
+//
+// The queues: spoolqueue keeps items in a local directory, memqueue in
+// memory for tests, github.com/afluem/carrier/sqlqueue (its own module) in
+// PostgreSQL; another store implements Queue and checks itself with
+// queuetest.Run.
+//
+// What a program that uses carrier has to get right:
+//
+//   - An Item goes to the recipients of one domain, Item.Domain; a
+//     message to several domains is one Item for each. Item.Check says
+//     what is wrong with an item, the shipped queues' Add returns that
+//     error, and Deliver bounces such an item with ReasonInvalid.
+//   - Message.Raw is the whole message, headers included, signed by the
+//     caller; carrier adds no header and sends it as it is, but for dot
+//     stuffing and CRLF in place of a bare LF.
+//   - Set Dialer.HELO, or Source.HELO in Engine.Route, to the reverse DNS
+//     name of the sending address; without one EHLO sends the system
+//     host name and the Engine logs a warning once.
+//   - Read Outcome.Status (delivered, bounced, deferred), then
+//     Outcome.Reason, a stable string. A deferred item is due at
+//     Outcome.NotBefore when set. Outcome.Uncertain means the server may
+//     have the message, so a retry may duplicate it. Outcome.Err is a
+//     *Error: compare it with nil before returning it as an error.
+//   - Limits live in the process: one Engine for each sending address,
+//     budgets shared through Engine.Admit, an address moved with
+//     SnapshotSource and Restore.
+//   - To slow or pause a provider, PreviewOverride then Override, with an
+//     Actor, a Reason and an Until; Paths reads the state. Overrides only
+//     lower limits.
+//   - The default Engine.Destination, PublicOnly, refuses 127.0.0.1 and
+//     private addresses. A test dials carriertest.MX and sets
+//     Destination to carriertest.AnyDestination; ExampleEngine is that
+//     setup, complete.
+//
+// # Encoding
+//
+// Outcome, PathStatus, Transition and Snapshot encode to JSON under their
+// Go field names. A time.Duration (SessionLog.Took, Line.Took,
+// Signal.Pause) is a number of nanoseconds, a time that is not set is
+// "0001-01-01T00:00:00Z", an address that is not set is "", and Error
+// keeps its cause as the text Err. Error.Result is a bounce.Result, which
+// names its own fields.
 package carrier
 
 import (

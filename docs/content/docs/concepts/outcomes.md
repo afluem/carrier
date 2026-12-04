@@ -8,8 +8,25 @@ Every attempt ends in one `Outcome`, which the Engine hands to
 `Queue.Record`: delivered, bounced or deferred, with every session's
 trace, `NotBefore` and the shaping `Signal`. Each `Outcome` also names
 the `Provider` of its path, the `Reason` it came to its status and the
-`Override` that held it, if one did, and encodes to JSON with the
-cause's message (`Error` keeps `Err` as text).
+`Override` that held it, if one did.
+
+`Outcome.Err` is a `*Error`, nil when delivered: compare it with nil
+before returning it as an `error`, since a nil `*Error` in an `error` is
+not nil.
+
+## JSON
+
+An `Outcome` encodes to JSON under its Go field names, as `PathStatus`,
+`Transition` and `Snapshot` do:
+
+| Value | Encoded as |
+|---|---|
+| `Status`, `Reason`, `Signal.Class`, `Signal.Scope` | their strings, as in the tables of this site |
+| `time.Duration` (`Sessions[].Took`, `Sessions[].Lines[].Took`, `Signal.Pause`) | a number of nanoseconds |
+| a time that is not set (`NotBefore`) | `"0001-01-01T00:00:00Z"` |
+| an address that is not set (`Source.Addr`) | `""` |
+| `Err` | `null` when delivered, else an object with `Stage`, `Reply`, `Result`, `Temporary`, `Session` and the cause as the text `Err`; the sentinels it wrapped are not kept, and `Reason` names them |
+| `Err.Result` | a `bounce.Result`, under that package's own field names (`failure`, `category`, `retry`) |
 
 ## Reasons
 
@@ -27,7 +44,7 @@ cause's message (`Error` keeps `Err` as text).
 | `dns` | MX or address lookup failed, null MX, no host of the source's family |
 | `tls-policy-lookup` | `Engine.TLSPolicy` failed |
 | `tls-policy` | the enforced TLS policy names no mail host (`ErrPolicyHosts`) |
-| `invalid` | an address or the HELO name cannot go in a command (`ErrAddress`), or the message holds a bare CR (`ErrBareCR`) |
+| `invalid` | an address or the HELO name cannot go in a command (`ErrAddress`), the message holds a bare CR (`ErrBareCR`), or the item has no `Domain`, no recipient or a recipient of another domain (`ErrItem`, bounced before any lookup or session) |
 | `destination` | `Engine.Destination` refused every address of the mail hosts (`ErrDestination`) |
 | `canceled` | the context ended the attempt |
 | `timeout` | no session on the path was free within `AttemptTimeout` (`ErrAttemptTimeout`) |

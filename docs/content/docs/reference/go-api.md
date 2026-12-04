@@ -12,7 +12,7 @@ The full documentation is on
 | Symbol | Purpose |
 |---|---|
 | `Engine` | Claims items from a `Queue`, delivers them and records each outcome: `Run`, `Once`, `Deliver`, `Close` |
-| `Queue`, `Item`, `Outcome`, `Status`, `Reason` | The queue contract and what each attempt returns |
+| `Queue`, `Item`, `Item.Check`, `Outcome`, `Status`, `Reason` | The queue contract, what makes an item deliverable and what each attempt returns |
 | `Engine.Paths`, `PathStatus`, `State`, `Bound` | The state of each path |
 | `Engine.Override`, `PreviewOverride`, `SetOverrides`, `CancelOverride`, `Overrides`, `Override` | Lower or pause paths, with an actor, a reason and an end |
 | `Transition`, `Cause` | Each change of a path, for `OnTransition` |
@@ -32,13 +32,16 @@ Sentinel values for `errors.Is`. A delivery failure wraps one in an
 `*Error` with its stage: `ErrAddress`, `ErrBareCR`, `ErrTooLarge`, `ErrSMTPUTF8`,
 `ErrNoStartTLS`, `ErrTLSHandshake`, `ErrReplyTooLarge`, `ErrClosed`,
 `ErrUnconfirmed`, `ErrPolicyHosts`, `ErrDestination`, `ErrPaused`,
-`ErrRateLimited`, `ErrAttemptTimeout`. `Engine.Override`,
+`ErrRateLimited`, `ErrAttemptTimeout`, `ErrItem`. `Item.Check` and the `Add`
+of `memqueue` and `spoolqueue` return `ErrItem`; `Run` and `Once` return
+`ErrNoQueue`, or `ErrAddress` for a `Dialer.HELO` that cannot go in EHLO. `Engine.Override`,
 `PreviewOverride` and `SetOverrides` return `ErrUnknownPath`; `Restore` returns `ErrSnapshotVersion`.
 
 ## memqueue
 
 - `memqueue.Queue`: a `carrier.Queue` in memory, for development, tests
-  and examples. `Add` stores an item, `Len` counts them; `Lease`,
+  and examples. `Add` stores an item, or refuses it with
+  `carrier.ErrItem`, `Len` counts them; `Lease`,
   `Backoff`, `PerDomain` and `Now` tune it; `OnRecord` receives each
   outcome. Not durable.
 
@@ -46,7 +49,7 @@ Sentinel values for `errors.Is`. A delivery failure wraps one in an
 
 - `spoolqueue.Open`, `Queue`: a durable `carrier.Queue` in a local
   directory ([Spool queue](../../guides/spool-queue/)). `Add` stores an
-  item, `Len` counts them, `Close` waits for the calls under way and
+  item, or refuses it with `carrier.ErrItem`, `Len` counts them, `Close` waits for the calls under way and
   releases the directory, after which `Add`, `Claim` and `Record` return
   `ErrClosed`; `Lease`,
   `PerDomain`, `Backoff`, `GiveUpAfter` and `Now` tune it; `OnRecord`
@@ -59,7 +62,8 @@ A separate module, `github.com/afluem/carrier/sqlqueue`
 ([PostgreSQL queue](../../guides/postgres-queue/)).
 
 - `sqlqueue.Queue`: a `carrier.Queue` on PostgreSQL. `Add` and `AddTx`
-  store an item; `Lease`, `PerDomain`, `Backoff`, `GiveUpAfter` and
+  store an item, without `Item.Check`: the Engine bounces one that
+  fails it; `Lease`, `PerDomain`, `Backoff`, `GiveUpAfter` and
   `Now` tune it (without `Now`, due times, leases and ages follow the
   database's `now()`, one clock for every node); `OnRecord` runs in the
   recording transaction.
@@ -69,7 +73,8 @@ A separate module, `github.com/afluem/carrier/sqlqueue`
 ## carriertest and queuetest
 
 - `carriertest.NewMX`: a scripted SMTP server, in memory (`MX.Dial`) or
-  on 127.0.0.1 (`MX.Port`).
+  on 127.0.0.1 (`MX.Port`); `StartMX` starts one without a
+  `testing.TB`, for an example or a dry run.
 - `carriertest.Resolver`, `NotFound`: a resolver from maps.
 - `carriertest.NewClock`: a fake `Clock`.
 - `carriertest.Recorder`: an `OnTransition` that keeps transitions.
