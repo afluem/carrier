@@ -58,7 +58,7 @@ func TestScenarioThrottlePauseRampWithoutSockets(t *testing.T) {
 	}
 	var got []string
 	for _, x := range rec.All() {
-		got = append(got, fmt.Sprintf("%s %s->%s %d->%d", x.Cause, x.From, x.To, x.Limit, x.NewLimit))
+		got = append(got, fmt.Sprintf("%s %s->%s %d->%d", x.Cause, x.From, x.To, x.OldLimit, x.NewLimit))
 	}
 	want := []string{
 		"signal normal->paused 5->1",

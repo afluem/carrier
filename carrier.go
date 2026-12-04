@@ -155,7 +155,7 @@ var (
 	// announced (RFC 1870).
 	ErrTooLarge = errors.New("carrier: the message is larger than the server accepts")
 	// ErrAddress: an address or the HELO name holds a character an SMTP
-	// command cannot carry.
+	// command cannot carry, or the message has no recipient.
 	ErrAddress = errors.New("carrier: invalid address")
 	// ErrBareCR: the message holds a carriage return not followed by a
 	// line feed, which SMTP forbids (RFC 5321 section 2.3.8) and which a
@@ -173,8 +173,9 @@ var (
 	// the message was sent, so the server may have accepted it. Send never
 	// sets Session with it, and the Engine does not resend it at once.
 	ErrUnconfirmed = errors.New("carrier: no reply after the end of data; the message may have been delivered")
-	// ErrPaused: the path from the source to the provider is paused after
-	// a throttle signal; Outcome.NotBefore says until when.
+	// ErrPaused: the path from the source to the provider is paused, after
+	// a throttle signal or by an Override; Outcome.NotBefore says until
+	// when.
 	ErrPaused = errors.New("carrier: the path is paused")
 	// ErrAttemptTimeout: the attempt could not start a transaction within
 	// Engine.AttemptTimeout, waiting for a session on its path.

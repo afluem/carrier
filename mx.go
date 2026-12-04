@@ -22,6 +22,10 @@ type Resolver interface {
 // MailHosts returns the hosts that receive mail for domain, most
 // preferred first and shuffled within one preference, or the domain
 // itself when it has no MX but has an address (RFC 5321 section 5.1).
+// Records a Resolver returns with an error are used, as net.Resolver
+// returns the valid ones next to a malformed one; following a CNAME is
+// the Resolver's. When no record holds a usable host name the list is
+// empty, with no error.
 //
 // A null MX (RFC 7505) is a permanent *Error 556 5.1.10, and a domain
 // that does not exist or has neither MX nor address a permanent *Error
@@ -35,9 +39,9 @@ func mailHosts(ctx context.Context, r Resolver, domain string, shuffle func(n in
 	mxs, err := r.LookupMX(ctx, domain)
 	var dnsErr *net.DNSError
 	switch {
-	case err == nil && len(mxs) == 1 && (mxs[0].Host == "." || mxs[0].Host == ""):
+	case len(mxs) > 0 && !slices.ContainsFunc(mxs, func(mx *net.MX) bool { return mx.Host != "." && mx.Host != "" }):
 		return nil, Refuse(bounce.StageRCPT, 556, "5.1.10 "+domain+" accepts no mail (null MX)")
-	case err == nil && len(mxs) > 0:
+	case len(mxs) > 0:
 		slices.SortStableFunc(mxs, func(a, b *net.MX) int { return int(a.Pref) - int(b.Pref) })
 		for i := 0; i < len(mxs); {
 			j := i

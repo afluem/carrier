@@ -8,15 +8,17 @@ A `Queue` hands out due items (`Claim`) and stores each
 [outcome](../../concepts/outcomes/) (`Record`). carrier ships three:
 `spoolqueue` in a local directory ([Spool queue](../spool-queue/)),
 `sqlqueue` on PostgreSQL ([PostgreSQL queue](../postgres-queue/)) and
-`memqueue` in memory, the reference that shows each rule below in about
-a hundred lines. Implement your own for another store, or when the
+`memqueue` in memory, the reference that shows each rule below in under
+two hundred lines. Implement your own for another store, or when the
 queue's rows must live in your schema.
 
 ## Leases
 
 A transaction once started is never cut, so a queue's lease must exceed
-`AttemptTimeout` plus one transaction (`DataTimeout` and a few
-`CommandTimeout`s): with the defaults, more than 9 minutes. Otherwise
+`AttemptTimeout` plus one transaction (`DataTimeout` twice and a
+`CommandTimeout` for each of MAIL, DATA and every RCPT): with the
+defaults and one recipient, more than 10 minutes 30 seconds. The shipped
+queues default to 15 minutes. Otherwise
 another claim may take an item still in flight and deliver it again.
 
 ## Claim tokens
@@ -73,11 +75,12 @@ hold that domain's items on every path and node.
 When ctx ends, `Run` stops claiming, waits for the items in flight to be
 recorded, then closes the idle sessions, all at once, within one
 `CommandTimeout` (30s). Ending ctx stops an item still
-waiting (for its rate, a session, `Admit`) as `canceled`, but a
-transaction whose `DATA` the server answered runs to its reply under
-`DataTimeout` (2 minutes): cutting it would leave a message the server
+waiting for its rate or a session as `canceled`, and one whose `Admit`
+returns on ctx as `admit`, but a
+transaction whose `DATA` the server answered runs to its reply, with
+`DataTimeout` (2 minutes) for the message and again for the reply: cutting it would leave a message the server
 may have accepted recorded as uncertain. A process manager's grace
-period on shutdown must therefore exceed `DataTimeout`. `Once` is one
+period on shutdown must therefore exceed twice `DataTimeout`. `Once` is one
 claim of `Batch` items, returned when all are recorded.
 
 ## Checking a queue
@@ -90,7 +93,7 @@ a late delivery and of a stale claim's deferral):
 func TestQueue(t *testing.T) {
 	queuetest.Run(t, func(t *testing.T) queuetest.Harness {
 		q := newQueue(t) // an empty queue
-		return queuetest.Harness{Queue: q, Add: q.add}
+		return queuetest.Harness{Queue: q, Add: q.Add}
 	})
 }
 ```

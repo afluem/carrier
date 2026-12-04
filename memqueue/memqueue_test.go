@@ -17,7 +17,6 @@ import (
 func TestContract(t *testing.T) {
 	queuetest.Run(t, func(*testing.T) queuetest.Harness {
 		q := &Queue{PerDomain: -1}
-		add := func(_ context.Context, it carrier.Item) (string, error) { return q.Add(it).ID, nil }
 		expire := func(_ context.Context, id string) error {
 			q.mu.Lock()
 			defer q.mu.Unlock()
@@ -28,7 +27,7 @@ func TestContract(t *testing.T) {
 			e.until = time.Time{}
 			return nil
 		}
-		return queuetest.Harness{Queue: q, Add: add, Expire: expire}
+		return queuetest.Harness{Queue: q, Add: q.Add, Expire: expire}
 	})
 }
 
@@ -52,7 +51,7 @@ func claim(t *testing.T, q *Queue, n int) []carrier.Item {
 func TestAClaimNotRecordedComesBackAfterTheLease(t *testing.T) {
 	clk := &clock{time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	q := &Queue{Now: clk.now}
-	q.Add(item("example.com"))
+	add(t, q, item("example.com"))
 	first := claim(t, q, 10)
 	clk.t = clk.t.Add(DefaultLease - time.Second)
 	if got := claim(t, q, 10); len(got) != 0 {
@@ -68,7 +67,7 @@ func TestAClaimNotRecordedComesBackAfterTheLease(t *testing.T) {
 func TestADeferralWithoutNotBeforeBacksOff(t *testing.T) {
 	clk := &clock{time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	q := &Queue{Now: clk.now}
-	q.Add(item("example.com"))
+	add(t, q, item("example.com"))
 	for _, wait := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
 		it := claim(t, q, 1)
 		if len(it) != 1 {
@@ -91,9 +90,9 @@ func TestADeferralWithoutNotBeforeBacksOff(t *testing.T) {
 func TestClaimCapsADomainInFlight(t *testing.T) {
 	q := &Queue{PerDomain: 2}
 	for range 5 {
-		q.Add(item("example.com"))
+		add(t, q, item("example.com"))
 	}
-	q.Add(item("example.net"))
+	add(t, q, item("example.net"))
 	got := claim(t, q, 10)
 	per := map[string]int{}
 	for _, it := range got {
@@ -118,8 +117,8 @@ func TestClaimCapsADomainInFlight(t *testing.T) {
 
 func TestRecordReportsAndForgetsTheItem(t *testing.T) {
 	var seen []carrier.Status
-	q := &Queue{OnRecord: func(_ carrier.Item, out carrier.Outcome) { seen = append(seen, out.Status) }}
-	q.Add(item("example.com"))
+	q := &Queue{OnRecord: func(_ context.Context, _ carrier.Item, out carrier.Outcome) { seen = append(seen, out.Status) }}
+	add(t, q, item("example.com"))
 	it := claim(t, q, 1)[0]
 	if err := q.Record(t.Context(), it, carrier.Outcome{Status: carrier.StatusBounced}); err != nil {
 		t.Fatal(err)
@@ -135,13 +134,13 @@ func TestRecordReportsAndForgetsTheItem(t *testing.T) {
 func TestAnEngineRunsOnTheQueue(t *testing.T) {
 	mx := carriertest.NewMX(t)
 	var delivered atomic.Int32
-	q := &Queue{OnRecord: func(_ carrier.Item, out carrier.Outcome) {
+	q := &Queue{OnRecord: func(_ context.Context, _ carrier.Item, out carrier.Outcome) {
 		if out.Status == carrier.StatusDelivered {
 			delivered.Add(1)
 		}
 	}}
 	for range 3 {
-		q.Add(item("example.com"))
+		add(t, q, item("example.com"))
 	}
 	e := &carrier.Engine{
 		Queue: q,
@@ -164,9 +163,9 @@ func TestAnEngineRunsOnTheQueue(t *testing.T) {
 func TestClaimHandsOutTheOldestDueFirst(t *testing.T) {
 	clk := &clock{time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	q := &Queue{Now: clk.now}
-	a := q.Add(item("example.com"))
+	a := add(t, q, item("example.com"))
 	clk.t = clk.t.Add(time.Second)
-	b := q.Add(item("example.net"))
+	b := add(t, q, item("example.net"))
 	first := claim(t, q, 1)
 	if len(first) != 1 || first[0].ID != a.ID {
 		t.Fatalf("claimed %+v, want the first added", first)
@@ -182,10 +181,19 @@ func TestClaimHandsOutTheOldestDueFirst(t *testing.T) {
 
 func TestClaimOfNoItemsTakesNone(t *testing.T) {
 	q := &Queue{}
-	q.Add(item("example.com"))
+	add(t, q, item("example.com"))
 	for _, max := range []int{0, -1} {
 		if got, err := q.Claim(context.Background(), max); err != nil || len(got) != 0 {
 			t.Errorf("Claim(%d) = %d items, %v; want none", max, len(got), err)
 		}
 	}
+}
+
+func add(t *testing.T, q *Queue, it carrier.Item) carrier.Item {
+	t.Helper()
+	it, err := q.Add(t.Context(), it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return it
 }

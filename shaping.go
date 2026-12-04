@@ -10,7 +10,8 @@ import (
 )
 
 // Class is what a failure says about the path from a source address to a
-// mailbox provider.
+// mailbox provider. The values are a contract
+// for stored events: a new one may be added, a value is never renamed.
 type Class string
 
 // Classes of a Signal.
@@ -35,7 +36,8 @@ const (
 	ClassDeferral Class = "deferral"
 )
 
-// Scope is what a receiver limits, as its reply names it.
+// Scope is what a receiver limits, as its reply names it. The values are a contract
+// for stored events: a new one may be added, a value is never renamed.
 type Scope string
 
 // Scopes of a Signal.
@@ -54,12 +56,13 @@ type Signal struct {
 	Scope Scope
 	// Pause is how long a ClassThrottle signal pauses the path.
 	Pause time.Duration
-	// Rule names the rule that matched, "" for none.
+	// Rule names the rule that matched, "" for none. Rule names are a
+	// contract for stored events, as Class values are.
 	Rule string
-	// Source is where the rule's action comes from: a URL of the
+	// Reference is where the rule's action comes from: a URL of the
 	// receiver's documentation, or "practice" and "proposal" for values
 	// no receiver documents.
-	Source string
+	Reference string
 }
 
 type shapingRule struct {
@@ -87,25 +90,27 @@ var shapingRules = []shapingRule{
 	{name: "orange-suspended", tokens: []string{"OFR_999"}, class: ClassThrottle, scope: ScopeIP, pause: 2 * time.Hour, source: "practice"},
 	{name: "outlook-reputation", enhanced: []string{"4.7.650", "4.7.651"}, class: ClassThrottle, scope: ScopeIP, pause: time.Hour, source: "proposal"},
 	{name: "outlook-connections", enhanced: []string{"4.7.652"}, class: ClassConnection, scope: ScopeIP, source: "practice"},
-	{name: "orange-connections", tokens: []string{"OFR004_104"}, class: ClassConnection, scope: ScopeIP, source: "practice"},
+	{name: "orange-connections", tokens: []string{"OFR002_104", "OFR004_104"}, class: ClassConnection, scope: ScopeIP, source: orangePostmaster},
 	{name: "too-many-connections", tokens: []string{"too many connections"}, class: ClassConnection, scope: ScopeIP, source: "practice"},
 }
 
 // Classify says what a failure means for the path it happened on. Rules
-// match the enhanced status code, then provider tokens in the reply
-// text; a reply no rule names is a connection signal at the greeting or
-// EHLO and a deferral after. A connection that failed without a reply is
-// a connection signal; a TLS failure, a permanent reply and a refusal the
-// sender decided are ClassNone.
+// are tried in order, each by its enhanced status codes or its provider
+// tokens in the reply text, and the first that matches decides; a reply
+// no rule names is a connection signal at the greeting or EHLO and a
+// deferral after. A connection that failed without a reply is a
+// connection signal; a TLS failure, a permanent reply, an address
+// Engine.Destination refused, an invalid address or HELO name, and a
+// pause or rate the path applied are ClassNone.
 func Classify(e *Error) Signal {
 	switch {
 	case e == nil, !e.Temporary:
 		return Signal{}
-	case errors.Is(e, ErrTLSHandshake), errors.Is(e, ErrNoStartTLS), errors.Is(e, ErrClosed):
+	case errors.Is(e, ErrTLSHandshake), errors.Is(e, ErrNoStartTLS), errors.Is(e, ErrClosed), errors.Is(e, ErrDestination), errors.Is(e, ErrAddress):
 		return Signal{}
 	case e.Reply.Code == 0:
 		if e.Session && (e.Stage == bounce.StageConnect || e.Stage == bounce.StageHELO) {
-			return Signal{Class: ClassConnection, Scope: ScopeIP, Rule: "connect", Source: "practice"}
+			return Signal{Class: ClassConnection, Scope: ScopeIP, Rule: "connect", Reference: "practice"}
 		}
 		return Signal{}
 	}
@@ -114,16 +119,16 @@ func Classify(e *Error) Signal {
 		if !matches(r, e.Reply.Enhanced, text) {
 			continue
 		}
-		sig := Signal{Class: r.class, Scope: r.scope, Pause: r.pause, Rule: r.name, Source: r.source}
-		if r.name == "gmail-rate" && strings.Contains(text, "dkim domain") {
+		sig := Signal{Class: r.class, Scope: r.scope, Pause: r.pause, Rule: r.name, Reference: r.source}
+		if r.name == "gmail-rate" && (strings.Contains(text, "dkim domain") || strings.Contains(text, "spf domain")) {
 			sig.Scope = ScopeDomain
 		}
 		return sig
 	}
 	if e.Stage == bounce.StageConnect || e.Stage == bounce.StageHELO {
-		return Signal{Class: ClassConnection, Scope: ScopeIP, Rule: "greeting", Source: "practice"}
+		return Signal{Class: ClassConnection, Scope: ScopeIP, Rule: "greeting", Reference: "practice"}
 	}
-	return Signal{Class: ClassDeferral, Scope: ScopeIP, Rule: "deferral", Source: "proposal"}
+	return Signal{Class: ClassDeferral, Scope: ScopeIP, Rule: "deferral", Reference: "proposal"}
 }
 
 func matches(r shapingRule, enhanced, text string) bool {
@@ -140,7 +145,8 @@ func matches(r shapingRule, enhanced, text string) bool {
 	return false
 }
 
-// State is where a path stands.
+// State is where a path stands. The values are a contract
+// for stored events: a new one may be added, a value is never renamed.
 type State string
 
 // States of a path.
@@ -157,16 +163,19 @@ const (
 
 // Shaping defaults.
 const (
-	// InitialConnections is where a new path starts, below its ceiling
-	// (Postfix's initial destination concurrency).
+	// InitialConnections is where a new path starts, or its ceiling when
+	// that is lower (Postfix's initial destination concurrency).
 	InitialConnections = 5
-	// DeferralWindow, DeferralMinAttempts and DeferralRatio decide when
-	// unnamed deferrals open one fewer connection: at least
-	// DeferralMinAttempts transactions in the window, of which at least
-	// DeferralRatio deferred.
-	DeferralWindow      = 5 * time.Minute
-	DeferralMinAttempts = 20
-	DeferralRatio       = 0.5
+)
+
+// deferralWindow, deferralMinAttempts and deferralRatio decide when
+// unnamed deferrals open one fewer connection: at least
+// deferralMinAttempts transactions in the window, of which at least
+// deferralRatio deferred.
+const (
+	deferralWindow      = 5 * time.Minute
+	deferralMinAttempts = 20
+	deferralRatio       = 0.5
 )
 
 // Transition is a change of a path's state, connection limit or rate, or
@@ -176,12 +185,12 @@ type Transition struct {
 	Source   netip.Addr
 	Provider string
 	From, To State
-	// Limit and NewLimit are the connection limit before and after;
+	// OldLimit and NewLimit are the connection limit before and after;
 	// Ceiling is the configured maximum.
-	Limit, NewLimit, Ceiling int
-	// Rate and NewRate are the messages a second before and after, 0 for
-	// no limit; RateCeiling is the configured maximum.
-	Rate, NewRate, RateCeiling float64
+	OldLimit, NewLimit, Ceiling int
+	// OldRate and NewRate are the messages a second before and after, 0
+	// for no limit; RateCeiling is the configured maximum.
+	OldRate, NewRate, RateCeiling float64
 	// Signal is the classified failure that caused the change; ClassNone
 	// for a step back up, a pause that ended or an Override.
 	Signal Signal
@@ -300,7 +309,7 @@ func (c *controller) current(ceiling int) int {
 func (c *controller) observe(now time.Time, ceiling int, delivered bool, e *Error) Signal {
 	c.current(ceiling)
 	sig := Classify(e)
-	if now.Sub(c.window) >= DeferralWindow {
+	if now.Sub(c.window) >= deferralWindow {
 		c.window, c.attempts, c.deferred = now, 0, 0
 	}
 	c.attempts++
@@ -319,7 +328,7 @@ func (c *controller) observe(now time.Time, ceiling int, delivered bool, e *Erro
 		c.until = now.Add(sig.Pause)
 	case sig.Class == ClassDeferral:
 		c.deferred++
-		if c.attempts >= DeferralMinAttempts && float64(c.deferred) >= DeferralRatio*float64(c.attempts) {
+		if c.attempts >= deferralMinAttempts && float64(c.deferred) >= deferralRatio*float64(c.attempts) {
 			c.limit = max(1, c.limit-1)
 			c.clean, c.last = 0, sig
 			c.window, c.attempts, c.deferred = now, 0, 0

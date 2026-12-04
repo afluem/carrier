@@ -16,7 +16,7 @@ cause's message (`Error` keeps `Err` as text).
 | `Reason` | When |
 |---|---|
 | `delivered` | a server took the message |
-| `refused` | a server answered with a refusal |
+| `refused` | a server answered with a refusal, or `Send` refused the message itself with a reply code (`ErrTooLarge`, `ErrSMTPUTF8`) |
 | `session` | the session failed without a reply before the end of data |
 | `unconfirmed` | no reply after the end of data (`ErrUnconfirmed`) |
 | `paused-signal` | the path is paused after a throttle signal |

@@ -80,7 +80,7 @@ func TestThrottleCutsRateAndRamps(t *testing.T) {
 		t.Fatalf("path %+v, want paused at half the rate", p)
 	}
 	last := rec.All()[len(rec.All())-1]
-	if !near(last.Rate, 10) || !near(last.NewRate, 5) || last.Signal.Rule != "gmail-rate" {
+	if !near(last.OldRate, 10) || !near(last.NewRate, 5) || last.Signal.Rule != "gmail-rate" {
 		t.Errorf("transition %+v, want the rate cut from 10 to 5 by gmail-rate", last)
 	}
 	clk.Add(10 * time.Minute)
@@ -207,7 +207,7 @@ func TestOverrideCapsAndExpires(t *testing.T) {
 	tr := rec.All()
 	var got []string
 	for _, x := range tr {
-		got = append(got, fmt.Sprintf("%s %s %s %d->%d", x.Cause, x.Override, x.Actor, x.Limit, x.NewLimit))
+		got = append(got, fmt.Sprintf("%s %s %s %d->%d", x.Cause, x.Override, x.Actor, x.OldLimit, x.NewLimit))
 	}
 	want := []string{
 		fmt.Sprintf("override-set %s operator 5->1", o.ID),
@@ -373,7 +373,7 @@ func TestOverrideRefusesAnUnknownProvider(t *testing.T) {
 		t.Errorf("an override on a known provider without traffic: %v", err)
 	}
 	e.Deliver(t.Context(), items(1, "example.com")[0])
-	if _, err := e.Override(carrier.Override{Provider: "mx.exmaple.com", Pause: true, Actor: "operator", Reason: "x", Until: until}); !errors.Is(err, carrier.ErrUnknownPath) {
+	if _, err := e.Override(carrier.Override{Provider: "mx.unknown.example", Pause: true, Actor: "operator", Reason: "x", Until: until}); !errors.Is(err, carrier.ErrUnknownPath) {
 		t.Errorf("an override on a misspelled path: %v, want ErrUnknownPath", err)
 	}
 	if _, err := e.Override(carrier.Override{Provider: "mx.example.com", Pause: true, Actor: "operator", Reason: "x", Until: until}); err != nil {
@@ -537,7 +537,7 @@ func TestSetOverridesReconciles(t *testing.T) {
 		{{Provider: "mx.example.com", Pause: true, Actor: "operator", Reason: "x", Until: until}},
 		{{Key: "a", Pause: true, Actor: "operator", Reason: "x", Until: until}, {Key: "a", Pause: true, Actor: "operator", Reason: "x", Until: until}},
 		{{Key: "a", Pause: true, Actor: "operator", Reason: "x", Until: until}, {Key: "b", Rate: math.NaN(), Actor: "operator", Reason: "x", Until: until}},
-		{{Key: "a", Provider: "mx.exmaple.com", Pause: true, Actor: "operator", Reason: "x", Until: until}},
+		{{Key: "a", Provider: "mx.unknown.example", Pause: true, Actor: "operator", Reason: "x", Until: until}},
 	} {
 		if _, err := e.SetOverrides("operator", bad); err == nil {
 			t.Errorf("SetOverrides(%+v) succeeded", bad)
@@ -658,7 +658,7 @@ func TestAConnectionSignalIsACause(t *testing.T) {
 	e.Close()
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	tr := rec.All()
-	if len(tr) != 1 || tr[0].Cause != carrier.CauseSignal || tr[0].NewLimit != tr[0].Limit-1 || tr[0].To == carrier.StatePaused {
+	if len(tr) != 1 || tr[0].Cause != carrier.CauseSignal || tr[0].NewLimit != tr[0].OldLimit-1 || tr[0].To == carrier.StatePaused {
 		t.Errorf("transitions %+v, want one fewer connection caused by the signal", tr)
 	}
 }

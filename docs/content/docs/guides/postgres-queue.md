@@ -15,7 +15,7 @@ go get github.com/afluem/carrier/sqlqueue
 ## Setup
 
 ```go
-db, err := sql.Open("pgx", dsn) // github.com/jackc/pgx/v5/stdlib, or lib/pq
+db, err := sql.Open("pgx", dsn) // github.com/jackc/pgx/v5/stdlib
 if err := sqlqueue.Migrate(ctx, db); err != nil {
 	return err
 }
@@ -53,7 +53,7 @@ since none of them stores anything.
 
 | Field | Default | Effect |
 |---|---|---|
-| `Lease` | 10 minutes | how long a claimed item waits for its outcome before another claim takes it |
+| `Lease` | 15 minutes | how long a claimed item waits for its outcome before another claim takes it |
 | `PerDomain` | 10 | items of one recipient domain claimed and not yet recorded; below 0, no cap |
 | `Backoff` | one minute doubled up to an hour, plus up to a tenth at random | the wait after a deferral without `NotBefore` |
 | `GiveUpAfter` | 5 days | the age after which a deferral bounces the item |
@@ -64,7 +64,7 @@ item. Each claim sets a new `Item.Claim`, and `Record` drops a deferral
 whose claim is not the item's current one. `PerDomain` counts the
 recipient domain, not the provider: the queue does not know the MX at
 claim time. Two claims at the same moment may each fill the cap, and a
-claim reads at most `ScanFactor` (8) times `max` due items, so a backlog
+claim reads at most 8 times `max` due items, so a backlog
 of one domain larger than that, at its cap, can delay other domains
 until some of it is recorded.
 
@@ -96,6 +96,11 @@ are deleted; the table holds only what is still to send.
 | `last_error` | `text` | `Err` of the last deferral |
 | `created_at` | `timestamptz` | when it was added |
 
+The table is `carrier_queue`. Every column is `NOT NULL` except
+`last_reason` and `last_error`; `id` is the primary key; `state` is
+checked against `queued` and `sending`. Its indexes are
+`carrier_queue_due` on `(next_attempt_at, id)` and
+`carrier_queue_sending` on `(domain)` where `state = 'sending'`.
 `carrier_queue_version` holds the schema version (`SchemaVersion`).
 Reading the table for a dashboard is safe; writing to it outside the
 package bypasses the claim rules.

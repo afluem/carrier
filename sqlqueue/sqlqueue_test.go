@@ -472,7 +472,7 @@ func TestClaimScansTheLongestDueFirst(t *testing.T) {
 	db := open(t)
 	q := &Queue{DB: db, PerDomain: -1}
 	var last carrier.Item
-	for range ScanFactor + 2 {
+	for range scanFactor + 2 {
 		last = add(t, q, item("example.com"))
 	}
 	if _, err := db.ExecContext(t.Context(), `UPDATE carrier_queue SET next_attempt_at = next_attempt_at - interval '1 hour' WHERE id = $1`, last.ID); err != nil {

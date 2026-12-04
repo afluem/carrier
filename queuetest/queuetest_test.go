@@ -87,7 +87,7 @@ func TestRunOnMutant(t *testing.T) {
 		}}
 		return queuetest.Harness{
 			Queue: &mutant{q: q, kind: kind, claimed: map[string]carrier.Item{}, again: map[string]bool{}, final: map[string]bool{}},
-			Add:   func(_ context.Context, it carrier.Item) (string, error) { return q.Add(it).ID, nil },
+			Add:   q.Add,
 			Expire: func(context.Context, string) error {
 				mu.Lock()
 				defer mu.Unlock()

@@ -21,7 +21,7 @@ func BenchmarkDeliverOnePath(b *testing.B) {
 		},
 		Dialer:             carrier.Dialer{HELO: "o1.example.org", DialContext: mx.Dial},
 		Destination:        carriertest.AnyDestination,
-		MessagesPerSession: 1 << 30,
+		MessagesPerSession: func(netip.Addr, string) int { return 1 << 30 },
 	}
 	defer e.Close()
 	it := items(1, "example.com")[0]

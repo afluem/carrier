@@ -35,6 +35,7 @@ func TestPublicOnly(t *testing.T) {
 		"fd00::1":                  false,
 		"ff02::1":                  false,
 		"2001:db8::1":              false,
+		"3fff::1":                  false,
 		"2002:c000:204::1":         false,
 		"2001:0:4136:e378::1":      false,
 		"::ffff:127.0.0.1":         false,
@@ -69,6 +70,9 @@ func TestEngineRefusesNonPublicAddresses(t *testing.T) {
 	}
 	e := &carrier.Engine{Queue: &memQueue{}, Resolver: resolver, Dialer: carrier.Dialer{HELO: "o1.example.com", DialContext: dial}}
 	out := e.Deliver(t.Context(), items(1, "example.org")[0])
+	if out.Signal != (carrier.Signal{}) {
+		t.Errorf("signal %+v, want none for an address no server answered at", out.Signal)
+	}
 	if len(dialed) != 0 || out.Status != carrier.StatusDeferred || out.Reason != carrier.ReasonDestination || !errors.Is(out.Err, carrier.ErrDestination) || len(out.Sessions) != 0 {
 		t.Errorf("dialed %v, outcome %s %s %v, %d sessions; want no dial and a deferral for the destination", dialed, out.Status, out.Reason, out.Err, len(out.Sessions))
 	}

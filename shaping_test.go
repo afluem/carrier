@@ -38,6 +38,7 @@ func TestClassify(t *testing.T) {
 		{"delivered", nil, carrier.ClassNone, "", 0, ""},
 		{"gmail rate by IP", replyErr(bounce.StageRCPT, 421, "4.7.28 Gmail has detected an unusual rate of unsolicited mail originating from your IP address."), carrier.ClassThrottle, carrier.ScopeIP, 10 * time.Minute, "gmail-rate"},
 		{"gmail rate by DKIM domain", replyErr(bounce.StageMessage, 421, "4.7.28 Gmail has detected an unusual rate of unsolicited mail containing one of your URL or DKIM domain."), carrier.ClassThrottle, carrier.ScopeDomain, 10 * time.Minute, "gmail-rate"},
+		{"gmail rate by SPF domain", replyErr(bounce.StageMessage, 421, "4.7.28 Gmail has detected an unusual rate of unsolicited mail originating from your SPF domain [example.org 35]."), carrier.ClassThrottle, carrier.ScopeDomain, 10 * time.Minute, "gmail-rate"},
 		{"gmail rate at the greeting", replyErr(bounce.StageConnect, 421, "4.7.28 unusual rate"), carrier.ClassThrottle, carrier.ScopeIP, 10 * time.Minute, "gmail-rate"},
 		{"gmail authentication", replyErr(bounce.StageMessage, 421, "4.7.26 This mail has been rate limited because it is unauthenticated."), carrier.ClassAuthentication, carrier.ScopeDomain, 0, "gmail-authentication"},
 		{"recipient too fast", replyErr(bounce.StageRCPT, 450, "4.2.1 The user you are trying to contact is receiving mail too quickly."), carrier.ClassRecipient, carrier.ScopeRecipient, 0, "recipient-rate"},
@@ -45,11 +46,13 @@ func TestClassify(t *testing.T) {
 		{"outlook connections", replyErr(bounce.StageConnect, 451, "4.7.652 The mail server [192.0.2.10] has exceeded the maximum number of connections."), carrier.ClassConnection, carrier.ScopeIP, 0, "outlook-connections"},
 		{"outlook reputation", replyErr(bounce.StageRCPT, 451, "4.7.650 The mail server [192.0.2.10] has been temporarily rate limited due to IP reputation."), carrier.ClassThrottle, carrier.ScopeIP, time.Hour, "outlook-reputation"},
 		{"orange connections", replyErr(bounce.StageConnect, 421, "mwinf5c10 ME Trop de connexions, veuillez verifier votre configuration. Too many connections, slow down. OFR004_104"), carrier.ClassConnection, carrier.ScopeIP, 0, "orange-connections"},
+		{"orange connections, the reply Orange documents", replyErr(bounce.StageConnect, 421, "mwinf5c10 ME Trop de connexions, veuillez verifier votre configuration. Too many connections, slow down. OFR002_104"), carrier.ClassConnection, carrier.ScopeIP, 0, "orange-connections"},
 		{"orange suspended", replyErr(bounce.StageConnect, 421, "Service refuse. Veuillez essayer plus tard. Service refused, please try later. OFR_999"), carrier.ClassThrottle, carrier.ScopeIP, 2 * time.Hour, "orange-suspended"},
 		{"unnamed greeting", replyErr(bounce.StageConnect, 421, "4.3.2 Service not available"), carrier.ClassConnection, carrier.ScopeIP, 0, "greeting"},
 		{"unnamed deferral", replyErr(bounce.StageRCPT, 451, "4.3.0 Temporary lookup failure"), carrier.ClassDeferral, carrier.ScopeIP, 0, "deferral"},
 		{"permanent", replyErr(bounce.StageRCPT, 550, "5.7.1 [S3150] Unfortunately, messages from 192.0.2.10 weren't sent."), carrier.ClassNone, "", 0, ""},
 		{"connect refused", &carrier.Error{Stage: bounce.StageConnect, Reply: carrier.Reply{Remote: "192.0.2.1:25"}, Temporary: true, Session: true, Err: errors.New("connection refused")}, carrier.ClassConnection, carrier.ScopeIP, 0, "connect"},
+		{"refused destination", &carrier.Error{Stage: bounce.StageConnect, Temporary: true, Session: true, Err: carrier.ErrDestination}, carrier.ClassNone, "", 0, ""},
 		{"TLS handshake", &carrier.Error{Stage: bounce.StageHELO, Reply: carrier.Reply{Remote: "192.0.2.1:25"}, Temporary: true, Session: true, Err: carrier.ErrTLSHandshake}, carrier.ClassNone, "", 0, ""},
 		{"dropped at MAIL", &carrier.Error{Stage: bounce.StageMAIL, Reply: carrier.Reply{Remote: "192.0.2.1:25"}, Temporary: true, Session: true, Err: errors.New("EOF")}, carrier.ClassNone, "", 0, ""},
 		{"DNS failure", &carrier.Error{Stage: bounce.StageConnect, Temporary: true, Err: errors.New("i/o timeout")}, carrier.ClassNone, "", 0, ""},
@@ -59,7 +62,7 @@ func TestClassify(t *testing.T) {
 			if got.Class != tc.class || got.Scope != tc.scope || got.Pause != tc.pause || got.Rule != tc.rule {
 				t.Errorf("Classify = %+v, want class %q scope %q pause %v rule %q", got, tc.class, tc.scope, tc.pause, tc.rule)
 			}
-			if got.Rule != "" && got.Source == "" {
+			if got.Rule != "" && got.Reference == "" {
 				t.Errorf("rule %q has no source", got.Rule)
 			}
 		})
@@ -128,7 +131,7 @@ func TestThrottlePausesAndRamps(t *testing.T) {
 	}
 	var got []string
 	for _, tr := range rec.All() {
-		got = append(got, fmt.Sprintf("%s->%s %d->%d %s", tr.From, tr.To, tr.Limit, tr.NewLimit, tr.Signal.Rule))
+		got = append(got, fmt.Sprintf("%s->%s %d->%d %s", tr.From, tr.To, tr.OldLimit, tr.NewLimit, tr.Signal.Rule))
 		if tr.Provider != "mx.example.com" {
 			t.Errorf("transition %+v names provider %q", tr, tr.Provider)
 		}
@@ -250,7 +253,7 @@ func TestLimitClosesSessionsAbove(t *testing.T) {
 	})
 	q := &memQueue{items: items(20, "example.com")}
 	e := engine(mx, q)
-	e.MessagesPerSession = 100
+	e.MessagesPerSession = func(netip.Addr, string) int { return 100 }
 	if _, err := e.Once(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +459,7 @@ func TestUnusedPathsAreForgotten(t *testing.T) {
 		t.Fatalf("snapshot %+v, paths %+v; want the unused path forgotten", s.Paths, p)
 	}
 	tr := rec.All()
-	if last := tr[len(tr)-1]; len(tr) != 2 || last.Cause != carrier.CausePathPruned || last.Limit != carrier.InitialConnections-1 || last.NewLimit != carrier.InitialConnections {
+	if last := tr[len(tr)-1]; len(tr) != 2 || last.Cause != carrier.CausePathPruned || last.OldLimit != carrier.InitialConnections-1 || last.NewLimit != carrier.InitialConnections {
 		t.Errorf("transitions %+v, want the signal then the prune back to the start", tr)
 	}
 	e.Deliver(t.Context(), items(1, "example.com")[0])

@@ -19,10 +19,10 @@ func (e *Engine) refund(key poolKey, spent time.Duration) {
 	p.rate.tat = p.rate.tat.Add(-spent)
 }
 
-// admit waits for room in the path's rate, up to RateWait. A paused path
+// admit waits for room in the path's rate, each wait up to RateWait. A paused path
 // returns ErrPaused, a rate with no room within RateWait ErrRateLimited,
 // both with the time worth trying again. A forced item obeys only the
-// overrides' pause and rate.
+// overrides' pause and rate, and spends no token.
 func (e *Engine) admit(ctx context.Context, key poolKey, force bool) (time.Time, time.Duration, error) {
 	for {
 		e.mu.Lock()
@@ -104,7 +104,7 @@ func (e *Engine) observe(key poolKey, delivered bool, err *Error) {
 	}
 	l, ts := e.refresh(p, key, now)
 	for i := range ts {
-		if ts[i].NewLimit < ts[i].Limit || l.state == StatePaused {
+		if ts[i].NewLimit < ts[i].OldLimit || l.state == StatePaused {
 			ts[i].Cause, ts[i].Signal = CauseSignal, sig
 			if err != nil {
 				ts[i].Enhanced = err.Reply.Enhanced

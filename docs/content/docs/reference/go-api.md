@@ -18,9 +18,9 @@ The full documentation is on
 | `Transition`, `Cause` | Each change of a path, for `OnTransition` |
 | `Engine.Snapshot`, `SnapshotSource`, `Restore`, `Snapshot`, `PathState`, `RestoreNote` | Keep path state across restarts and nodes |
 | `Classify`, `Signal`, `Class`, `Scope` | What a failure says about its path |
-| `Provider`, `DefaultProviders`, `ProviderOf`, `Site` | Mailbox providers by MX suffix |
+| `Provider`, `DefaultProviders()`, `ProviderOf`, `Site` | Mailbox providers by MX suffix |
 | `MailHosts`, `Resolver` | The mail hosts of a domain |
-| `Dialer`, `Session`, `Message`, `Result`, `Refusal`, `TLSMode`, `Verify` | One SMTP session |
+| `Dialer`, `Session`, `Message`, `Result`, `Refusal`, `TLSMode`, `TLSState`, `Verify` | One SMTP session |
 | `TLSPolicy`, `PolicyType`, `TLSResult` | MTA-STS enforcement and TLS report results |
 | `PublicOnly` | The default destination policy |
 | `Source`, `DeferUntil`, `Clock` | Routing, deferral and time |
@@ -29,11 +29,11 @@ The full documentation is on
 ## Errors
 
 Sentinel values for `errors.Is`. A delivery failure wraps one in an
-`*Error` with its stage: `ErrAddress`, `ErrBareCR`, `ErrTooLarge`,
+`*Error` with its stage: `ErrAddress`, `ErrBareCR`, `ErrTooLarge`, `ErrSMTPUTF8`,
 `ErrNoStartTLS`, `ErrTLSHandshake`, `ErrReplyTooLarge`, `ErrClosed`,
 `ErrUnconfirmed`, `ErrPolicyHosts`, `ErrDestination`, `ErrPaused`,
-`ErrRateLimited`, `ErrAttemptTimeout`. `Engine.Override` returns
-`ErrUnknownPath`; `Restore` returns `ErrSnapshotVersion`.
+`ErrRateLimited`, `ErrAttemptTimeout`. `Engine.Override`,
+`PreviewOverride` and `SetOverrides` return `ErrUnknownPath`; `Restore` returns `ErrSnapshotVersion`.
 
 ## memqueue
 

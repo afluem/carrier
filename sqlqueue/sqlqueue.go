@@ -29,8 +29,9 @@ import (
 )
 
 // DefaultLease is how long a claimed item stays claimed when Queue.Lease
-// is 0: more than carrier.DefaultAttemptTimeout plus one transaction.
-const DefaultLease = 10 * time.Minute
+// is 0: more than carrier.DefaultAttemptTimeout plus one transaction at
+// its timeouts (10m30s for one recipient, 30s more for each other one).
+const DefaultLease = 15 * time.Minute
 
 // DefaultPerDomain is how many items of one recipient domain may be
 // claimed and not yet recorded when Queue.PerDomain is 0: twice
@@ -41,10 +42,10 @@ const DefaultPerDomain = 2 * carrier.DefaultConnections
 // when Queue.GiveUpAfter is 0, as RFC 5321 section 4.5.4.1 suggests.
 const DefaultGiveUpAfter = 5 * 24 * time.Hour
 
-// ScanFactor bounds the due items one Claim reads to ScanFactor times
+// scanFactor bounds the due items one Claim reads to scanFactor times
 // max, so a backlog of one domain larger than that, at its PerDomain
 // cap, can hold other domains back until some of it is recorded.
-const ScanFactor = 8
+const scanFactor = 8
 
 // Queue is a carrier.Queue on the carrier_queue table. Its fields are
 // read on each call; only DB is required.
@@ -140,7 +141,7 @@ UPDATE carrier_queue c
 SET state = 'sending', claims = c.claims + 1, next_attempt_at = (SELECT now FROM clock) + $5 * interval '1 microsecond'
 FROM picked WHERE c.id = picked.id
 RETURNING c.id, c.domain, c.mail_from, array_to_json(c.recipients)::text, c.raw, c.force, c.claims`,
-		q.now(), max, max*ScanFactor, q.perDomain(), q.lease().Microseconds())
+		q.now(), max, max*scanFactor, q.perDomain(), q.lease().Microseconds())
 	if err != nil {
 		return nil, fmt.Errorf("sqlqueue: claim: %w", err)
 	}

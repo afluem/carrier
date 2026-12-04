@@ -40,8 +40,9 @@ import (
 )
 
 // DefaultLease is how long a claimed item stays claimed when Queue.Lease
-// is 0: more than carrier.DefaultAttemptTimeout plus one transaction.
-const DefaultLease = 10 * time.Minute
+// is 0: more than carrier.DefaultAttemptTimeout plus one transaction at
+// its timeouts (10m30s for one recipient, 30s more for each other one).
+const DefaultLease = 15 * time.Minute
 
 // DefaultPerDomain is how many items of one recipient domain may be
 // claimed and not yet recorded when Queue.PerDomain is 0: twice
@@ -88,13 +89,14 @@ type Queue struct {
 	// GiveUpAfter is the age, from Add, after which a deferral bounces
 	// the item with carrier.ReasonExpired; 0 is DefaultGiveUpAfter.
 	GiveUpAfter time.Duration
-	// OnRecord, when set, receives each outcome Record stores, once it is
+	// OnRecord, when set, receives each outcome Record stores, with
+	// Record's ctx, once it is
 	// on disk, outside the queue's lock; the Engine records items in
 	// parallel, so it may run from several goroutines at once. A
 	// deferral from a stale claim or for an item not claimed (its deferral
 	// already stored), or an outcome for an item no longer queued, stores
 	// nothing and does not call it.
-	OnRecord func(carrier.Item, carrier.Outcome)
+	OnRecord func(context.Context, carrier.Item, carrier.Outcome)
 	// Now is the queue's clock; nil is time.Now.
 	Now func() time.Time
 
@@ -411,7 +413,7 @@ var errNoStateLine = errors.New("no state line")
 // under one whose deferral is already stored, changes nothing, and an
 // outcome for an item no longer queued is ignored, so the same outcome
 // may arrive twice.
-func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome) error {
+func (q *Queue) Record(ctx context.Context, item carrier.Item, out carrier.Outcome) error {
 	q.life.RLock()
 	defer q.life.RUnlock()
 	q.mu.Lock()
@@ -477,7 +479,7 @@ func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome
 		return err
 	}
 	if q.OnRecord != nil {
-		q.OnRecord(item, out)
+		q.OnRecord(ctx, item, out)
 	}
 	return nil
 }

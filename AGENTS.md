@@ -16,8 +16,9 @@ Instructions for coding agents working on this repository.
 
 A map of where things live; the doc comments are the reference.
 
-- `carrier.go`: package doc, `Message`, `Reply`, `Error` and its
-  sentinel errors, `Refuse`.
+- `carrier.go`: package doc, `Message`, `Reply`, `Error` and the
+  session's sentinel errors (the others sit next to what returns them),
+  `Refuse`.
 - `session.go`: `Dialer`, `Session` (one SMTP connection), `Verify`;
   `replyLimit` caps each reply at `MaxReply`.
 - `mx.go`: `Resolver`, `MailHosts`.
@@ -57,8 +58,9 @@ A map of where things live; the doc comments are the reference.
 
 ### Contracts
 
-- The root package, `memqueue`, `carriertest` and `queuetest` are
-  public API: a change keeps compatibility.
+- The root package, `memqueue`, `spoolqueue`, `carriertest` and
+  `queuetest` are public API: a change keeps compatibility; before 1.0 a
+  breaking one carries `!` and a `BREAKING CHANGE:` footer.
 - `Outcome.Reason` values are a stored contract: add one with its row in
   the table in `docs/content/docs/concepts/outcomes.md` and a case in
   `TestEveryOutcomeSaysWhy` (a reason only a queue sets, `ReasonExpired`,
@@ -72,6 +74,9 @@ A map of where things live; the doc comments are the reference.
   `pool.held`, to tell an expiry); `observe` sets `signal`; `change`
   emits one override cause per path, whether or not a limit moved;
   `sweep` sets `path-pruned`.
+- `Bound`, `Class`, `Scope`, `State` and `NoteKind` values and
+  `Signal.Rule` names land in stored outcomes, transitions and snapshots:
+  a new one may be added, never a rename (`project/guarantees.md`).
 - A change to the contract in `Queue`'s doc changes `queuetest` and
   `memqueue` in the same commit. `Harness.Expire` is optional; its
   cases skip without it, and `memqueue`'s `TestContract` sets it. A new
@@ -79,7 +84,7 @@ A map of where things live; the doc comments are the reference.
   `memqueue` that breaks the rule and the subtest that must fail on it.
 - A field of `controller`, `rateCtl` or `pool` that a restart must keep
   goes into `PathState` in the same change, and a field that changes
-  meaning bumps `SnapshotVersion`; the deferral window and the GCRA
+  meaning or name bumps `SnapshotVersion`; the deferral window and the GCRA
   arrival time are left out on purpose.
 - The spool file format in `docs/content/docs/guides/spool-queue.md` is
   a stored contract (`FormatVersion`), as are its measured rates
@@ -91,8 +96,10 @@ A map of where things live; the doc comments are the reference.
 ### Delivery
 
 - Every failure a caller sees is an `*Error` with its `Stage`; a reply is
-  classified with `bounce.ClassifyReply`; `Temporary` is a 4xx reply or
-  no reply at all.
+  classified with `bounce.ClassifyReply`; `Temporary` is a 4xx reply, no
+  reply at all or any setup failure; a refusal `Send` decides itself
+  (`ErrAddress`, `ErrBareCR`) is permanent. A reply is read by the first
+  digit of its code (`Session.response`): any 2yz completes a command.
 - `Session` means another address or host may take the message now;
   setup failures (connect, greeting, EHLO, STARTTLS) always set it.
   A failure without a reply once the end of data was sent never sets it:
@@ -105,9 +112,11 @@ A map of where things live; the doc comments are the reference.
   only `DataTimeout` bounds the message and its reply.
 - The trace never holds the message body.
 - `Send` refuses a `Raw` with a bare CR (`ErrBareCR`, permanent, before
-  MAIL) and never rewrites the body, which may be DKIM-signed.
+  MAIL) and changes a body with CRLF line ends only by dot stuffing,
+  since it may be DKIM-signed; a bare LF goes out as CRLF.
 - `deliver` checks each address with `Engine.Destination` before
-  `attempt`, so a refused one opens no session and feeds no controller.
+  `attempt`, so a refused one opens no session and feeds no controller,
+  and `Classify` gives it no signal.
 - Fetching and caching a TLS policy belong to the caller
   (`Engine.TLSPolicy`). Under an enforced policy `deliver` keeps only
   the hosts it names, `session` dials with `TLSRequired`, and `acquire`
@@ -118,15 +127,15 @@ A map of where things live; the doc comments are the reference.
 - Every shaping rule carries its source: a receiver's documentation URL,
   `practice` or `proposal`. A rule matches codes and provider tokens, never
   free reply text alone, except the generic "too many connections".
-- A `DefaultProviders` entry carries its `Source` and a suffix checked
+- A `DefaultProviders()` entry carries its `Reference` and a suffix checked
   with `dig MX` against the provider's domains; the table in
   `docs/content/docs/reference/providers.md` and its date change with it.
 - `admit` takes the item's rate token after the MX lookup, which names
   the provider, and before any address lookup or session; `refund` gives
   it back when `Engine.Admit` defers.
-- `Item.Force` skips only the pause and rate the Engine set after a
-  signal (`limits.forced`, `admit`, `acquire`), never an Override's
-  pause, rate or connection limit.
+- `Item.Force` skips the pause the Engine set after a signal and the
+  path's rate, its ceiling included (`limits.forced`, `admit`,
+  `acquire`), never an Override's pause, rate or connection limit.
 - Automation and overrides only lower a path below its ceilings
   (`Connections`, `Rate`), never above them. An override needs a reason,
   a finite rate of at least `MinRate` and an end within `MaxOverride`;
@@ -152,9 +161,10 @@ A map of where things live; the doc comments are the reference.
   applied in one step. `PreviewOverride` holds it too and never calls
   `refresh`, `emit` or `newID`.
 - Every wait of the Engine goes through `e.after` and every time through
-  `e.now`, so `Engine.Clock` drives them; only session I/O deadlines use
-  the system clock. A test that waits on the fake `clock` sets
-  `Engine.Clock` (not `Now`) and advances it once `clock.waiting()`
+  `e.now`, so `Engine.Clock` drives them; only session I/O deadlines and
+  `RecordTimeout` use the system clock. A test that waits on the fake
+  `clock` sets `Engine.Clock` (not `Now`) and advances it once
+  `Clock.Waiting()`
   reports the waiter. Randomness goes through `Engine.shuffle` and
   `newID`, so a seeded `Engine.Rand` replays a run.
 - `spoolqueue` changes no file after `Close` releases the directory
@@ -174,8 +184,8 @@ A map of where things live; the doc comments are the reference.
 
 ### Tests
 
-- Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`)
-  and talk only to `carriertest.MX` (127.0.0.1 or `MX.Dial`); an Engine
+- Tests use reserved names (`example.com`, `example.org`, `192.0.2.0/24`;
+  provider MX names and public addresses appear as data only) and talk only to `carriertest.MX` (127.0.0.1 or `MX.Dial`); an Engine
   that dials it sets `Destination: carriertest.AnyDestination`, since
   `PublicOnly` refuses both.
 - The `dead` address of `engine_test.go`, 127.0.0.2, has no listener:
@@ -203,4 +213,5 @@ A map of where things live; the doc comments are the reference.
   `params.llms` in `docs/hugo.yaml` feeds `llms.txt`. Update the site
   template with `go run github.com/gohugoio/hugo@v0.170.1 mod get -u`
   in `docs/`.
-- Doc comments on exported identifiers; no other code comments.
+- Doc comments on declarations; no comments inside function bodies
+  except a linter directive.

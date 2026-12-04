@@ -29,7 +29,7 @@ func message() carrier.Message {
 
 func certificate(t *testing.T, host string) (*tls.Config, *x509.CertPool) {
 	t.Helper()
-	return carriertest.Certificate(t, host, time.Now().Add(time.Hour))
+	return carriertest.Certificate(t, host)
 }
 
 func dialer(mx *carriertest.MX) *carrier.Dialer {
@@ -292,7 +292,48 @@ func TestHELOFallback(t *testing.T) {
 	}
 }
 
+func TestAPositiveReplyIsReadByItsFirstDigit(t *testing.T) {
+	for _, tc := range []struct{ name, at, reply string }{
+		{"251 to the message", ".", "251 2.0.0 accepted"},
+		{"200 to the message", ".", "200 ok"},
+		{"a code with no text to the message", ".", "250"},
+		{"a code with no text to MAIL", "MAIL", "250"},
+		{"251 to MAIL", "MAIL", "251 ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mx := carriertest.NewMX(t, func(m *carriertest.MX) {
+				m.Reply = func(line string) string {
+					if strings.HasPrefix(line, tc.at) {
+						return tc.reply
+					}
+					return ""
+				}
+			})
+			s := dial(t, dialer(mx), mx)
+			res, err := s.Send(t.Context(), message())
+			if err != nil || s.Sent() != 1 || !s.Usable() {
+				t.Fatalf("Send = %+v, %v; sent %d, usable %v; want delivered on a %s reply", res, err, s.Sent(), s.Usable(), tc.reply)
+			}
+			if tc.at == "." && res.Reply.Code != int(tc.reply[0]-'0')*100+int(tc.reply[1]-'0')*10+int(tc.reply[2]-'0') {
+				t.Errorf("reply %+v, want the code of %q", res.Reply, tc.reply)
+			}
+		})
+	}
+}
+
 func TestMailParameters(t *testing.T) {
+	t.Run("size counts the message as sent", func(t *testing.T) {
+		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.Extensions = append(m.Extensions, "SIZE 1000") })
+		s := dial(t, dialer(mx), mx)
+		m := message()
+		m.Raw = []byte("Subject: hi\n\nbody")
+		if _, err := s.Send(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		if want := "MAIL FROM:<bounce@example.org> SIZE=21"; !slices.Contains(mx.Lines(), want) {
+			t.Errorf("commands %q, want %q: two bare LF and a missing final CRLF", mx.Lines(), want)
+		}
+	})
 	t.Run("size and 8bit", func(t *testing.T) {
 		mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.Extensions = append(m.Extensions, "SIZE 1000") })
 		s := dial(t, dialer(mx), mx)
@@ -335,8 +376,14 @@ func TestMailParameters(t *testing.T) {
 		m := message()
 		m.To = []string{"josé@example.com"}
 		_, err := s.Send(t.Context(), m)
-		if e := asError(t, err); !errors.Is(err, carrier.ErrSMTPUTF8) || e.Temporary {
-			t.Errorf("error %v, want a permanent ErrSMTPUTF8", err)
+		if e := asError(t, err); !errors.Is(err, carrier.ErrSMTPUTF8) || e.Temporary || e.Reply.Code != 553 {
+			t.Errorf("error %+v, want a permanent ErrSMTPUTF8 with 553 for the recipient", e)
+		}
+		m = message()
+		m.From = "josé@example.org"
+		_, err = s.Send(t.Context(), m)
+		if e := asError(t, err); !errors.Is(err, carrier.ErrSMTPUTF8) || e.Temporary || e.Reply.Code != 550 {
+			t.Errorf("error %+v, want a permanent ErrSMTPUTF8 with 550 for the sender (RFC 6531 section 3.5)", e)
 		}
 	})
 	t.Run("invalid address", func(t *testing.T) {

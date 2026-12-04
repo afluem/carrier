@@ -21,7 +21,7 @@ if err != nil {
 	return err
 }
 defer q.Close()
-q.OnRecord = func(it carrier.Item, out carrier.Outcome) {
+q.OnRecord = func(_ context.Context, it carrier.Item, out carrier.Outcome) {
 	log.Println(it.ID, out.Status, out.Reason) // runs in parallel
 }
 _, err = q.Add(ctx, carrier.Item{Domain: "example.com", Message: carrier.Message{From: from, To: to, Raw: raw}})
@@ -38,8 +38,8 @@ err = e.Run(ctx) // until ctx ends; give shutdown more than DataTimeout
 ```
 
 It claims the oldest due items first, at most `PerDomain` (10) of one
-domain in flight, waits a minute after a deferral, doubled up to an
-hour, and bounces an item still deferred after 5 days
+domain in flight, waits a minute after a deferral without `NotBefore`,
+doubled up to an hour plus up to a tenth at random, and bounces an item still deferred after 5 days
 ([Spool queue](../guides/spool-queue/)).
 
 ## Pick a queue
@@ -57,7 +57,7 @@ hour, and bounces an item still deferred after 5 days
 func (q *queue) Record(ctx context.Context, it carrier.Item, out carrier.Outcome) error {
 	switch out.Status {
 	case carrier.StatusDelivered:
-		// done; out.Result.Refused lists recipients refused for now
+		// done; out.Result.Refused lists the recipients refused at RCPT
 	case carrier.StatusBounced:
 		// return the message to its sender; out.Err says why
 	case carrier.StatusDeferred:

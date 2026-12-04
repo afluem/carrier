@@ -23,6 +23,7 @@ var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("2001::/23"),
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
 }
 
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")

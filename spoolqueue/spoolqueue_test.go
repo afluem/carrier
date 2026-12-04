@@ -99,10 +99,7 @@ func TestContract(t *testing.T) {
 		q.PerDomain = -1
 		return queuetest.Harness{
 			Queue: q,
-			Add: func(ctx context.Context, it carrier.Item) (string, error) {
-				it, err := q.Add(ctx, it)
-				return it.ID, err
-			},
+			Add:   q.Add,
 			Expire: func(_ context.Context, id string) error {
 				q.mu.Lock()
 				defer q.mu.Unlock()
@@ -312,7 +309,7 @@ func TestFinalOutcomesRemoveTheFiles(t *testing.T) {
 	q := open(t, dir)
 	var seen []carrier.Status
 	var mu sync.Mutex
-	q.OnRecord = func(_ carrier.Item, out carrier.Outcome) {
+	q.OnRecord = func(_ context.Context, _ carrier.Item, out carrier.Outcome) {
 		mu.Lock()
 		seen = append(seen, out.Status)
 		mu.Unlock()
@@ -335,7 +332,7 @@ func TestAStaleDeferralWritesNothing(t *testing.T) {
 	dir := t.TempDir()
 	q := open(t, dir)
 	var calls atomic.Int32
-	q.OnRecord = func(carrier.Item, carrier.Outcome) { calls.Add(1) }
+	q.OnRecord = func(context.Context, carrier.Item, carrier.Outcome) { calls.Add(1) }
 	it := add(t, q, item("example.com"))
 	c := claim(t, q, 1)[0]
 	before, err := os.ReadFile(filepath.Join(dir, it.ID+ext))
@@ -412,7 +409,7 @@ func TestADeferralPastGiveUpAfterBounces(t *testing.T) {
 	q := open(t, dir)
 	q.Now, q.GiveUpAfter = clk.now, time.Hour
 	var got []carrier.Outcome
-	q.OnRecord = func(_ carrier.Item, out carrier.Outcome) { got = append(got, out) }
+	q.OnRecord = func(_ context.Context, _ carrier.Item, out carrier.Outcome) { got = append(got, out) }
 	add(t, q, item("example.com"))
 	clk.add(time.Hour - time.Second)
 	record(t, q, claim(t, q, 1)[0], carrier.Outcome{Status: carrier.StatusDeferred, NotBefore: clk.now()})
@@ -533,7 +530,7 @@ func TestADeferralRecordedTwiceCountsOnce(t *testing.T) {
 	dir := t.TempDir()
 	q := open(t, dir)
 	var calls atomic.Int32
-	q.OnRecord = func(carrier.Item, carrier.Outcome) { calls.Add(1) }
+	q.OnRecord = func(context.Context, carrier.Item, carrier.Outcome) { calls.Add(1) }
 	add(t, q, item("example.com"))
 	it := claim(t, q, 1)[0]
 	out := carrier.Outcome{Status: carrier.StatusDeferred, NotBefore: time.Now().Add(time.Hour)}
@@ -554,7 +551,7 @@ func TestConcurrentRecordsOfOneItemStoreOnce(t *testing.T) {
 	dir := t.TempDir()
 	q := open(t, dir)
 	var calls atomic.Int32
-	q.OnRecord = func(carrier.Item, carrier.Outcome) { calls.Add(1) }
+	q.OnRecord = func(context.Context, carrier.Item, carrier.Outcome) { calls.Add(1) }
 	q.PerDomain = -1
 	for range 20 {
 		add(t, q, item("example.com"))
@@ -586,7 +583,7 @@ func TestAnEngineRunsOnTheQueue(t *testing.T) {
 	mx := carriertest.NewMX(t)
 	q := open(t, t.TempDir())
 	var delivered atomic.Int32
-	q.OnRecord = func(_ carrier.Item, out carrier.Outcome) {
+	q.OnRecord = func(_ context.Context, _ carrier.Item, out carrier.Outcome) {
 		if out.Status == carrier.StatusDelivered {
 			delivered.Add(1)
 		}

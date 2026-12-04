@@ -28,7 +28,7 @@ err := e.Run(ctx)
   `DeferUntil`, it sets `Outcome.NotBefore`, such as the next day for a
   source at its warm-up limit.
 - The provider of an item is the first of `Engine.Providers`
-  (`DefaultProviders` when nil) whose MX suffixes match every mail host
+  (`DefaultProviders()` when nil) whose MX suffixes match every mail host
   of its domain, so `gmail.com` and a Google Workspace domain share the
   path to `google`. A destination no provider matches is its `Site`, its
   MX hosts sorted and joined by commas, shared by the domains hosted on
@@ -52,7 +52,8 @@ that allows it; tests on 127.0.0.1 pass `carriertest.AnyDestination`.
 ## Sessions
 
 - Sessions stay open between messages to the same host and address from
-  the same `Source.Addr`, up to `MessagesPerSession` (10) each and
+  the same `Source.Addr`, up to `MessagesPerSession` each (the
+  provider's value, else 10) and
   `IdleTimeout` (30s) between them; an idle session past it is closed
   with QUIT on its path's next use or at the next sweep (`Run` and
   `Once` at most once a minute, `Paths` and `Snapshot` on each call),
@@ -63,16 +64,17 @@ that allows it; tests on 127.0.0.1 pass `carriertest.AnyDestination`.
   after it) closes its session; a reused session that the server dropped
   is replaced once.
 - Each path, a `Source.Addr` and a provider, opens at most its adaptive
-  limit of sessions; a full pool closes an idle session to another host
-  before opening one.
+  limit of sessions; a full pool closes its oldest idle session, to
+  another host or address, before opening one.
 - `Run` ends with `Close`, which sends QUIT on every idle session at
   once and returns when they and the sessions already closing are
   closed, within one `CommandTimeout` even when no server answers; each session in use ends as its delivery
   ends, and `Close` does not wait for it. A
   `Deliver` after `Close` (a direct send during shutdown) still
   delivers, but keeps no session; a new `Run` keeps them again.
-- `Item.Force` sends an item through the pause and rate the Engine set on
-  its path after a throttle signal, as a test send asks. An Override's
+- `Item.Force` sends an item through the pause the Engine set on its
+  path after a throttle signal and through the path's rate, its ceiling
+  included, as a test send asks. An Override's
   pause, rate and connection limit still apply: an operator's stop holds.
 
 ## TLS policies
@@ -87,19 +89,21 @@ the item is deferred with `ErrPolicyHosts`. In testing mode the policy
 only changes what is reported. With `TLSOpportunistic`, a failed
 handshake is tried once more on the same address in clear text.
 
-Each `SessionLog` carries the `Policy` and its `TLSResult`, the result
-type of a TLS report (RFC 8460): `success`, `starttls-not-supported`,
-`certificate-host-mismatch`, `certificate-expired`,
-`certificate-not-trusted` or `validation-failure`. A session that ended
-before STARTTLS, the clear-text retry after a failed handshake and a
-reused session are unreported, so each connection counts once.
+Each `SessionLog` carries the `Policy` and its `TLSResult` for a TLS
+report (RFC 8460): `success`, or the result type of a failure,
+`starttls-not-supported`, `certificate-host-mismatch`,
+`certificate-expired`, `certificate-not-trusted` or `validation-failure`.
+A session whose setup failed for another reason, the clear-text retry
+after a failed handshake and a reused session are unreported, so each
+connection counts once.
 
 ## Limits of one attempt
 
 An attempt connects to at most `Engine.MaxAddresses` (5) mail host
 addresses and opens at most `Engine.MaxSessions` (2) new sessions that
 complete the greeting and EHLO, as Postfix's `smtp_mx_address_limit` and
-`smtp_mx_session_limit` do; past either it ends deferred with its last
+`smtp_mx_session_limit` do (Postfix also leaves out a session whose TLS
+handshake fails); past either it ends deferred with its last
 error. A connection refused or a greeting refused does not count as a
 session, and neither does a reused one. A domain that publishes dozens
 of unreachable hosts therefore holds an item for a few dial timeouts,

@@ -21,8 +21,10 @@ const (
 	RampInterval = 5 * time.Minute
 	// MinRate is the floor of a cut rate: one message a minute.
 	MinRate = 1.0 / 60
-	// RateWait is the longest an item waits for its path's rate; past it
-	// the item is deferred with ErrRateLimited and Outcome.NotBefore.
+	// RateWait is the longest single wait for a path's rate: an item whose
+	// wait would be longer is deferred with ErrRateLimited and
+	// Outcome.NotBefore. An item that loses its turn to another waits
+	// again, so its total wait can pass RateWait.
 	RateWait = time.Second
 	// MaxOverride is the longest an Override lasts.
 	MaxOverride = 24 * time.Hour
@@ -530,13 +532,13 @@ func (l limits) transition(to limits, now time.Time) (Transition, bool) {
 // diff is the Transition from l to to, changed or not.
 func (l limits) diff(to limits, now time.Time) Transition {
 	return Transition{
-		At: now, From: l.state, To: to.state, Limit: l.conns, NewLimit: to.conns, Ceiling: to.ceiling,
-		Rate: l.rate, NewRate: to.rate, RateCeiling: to.ceilRat, Until: to.until,
+		At: now, From: l.state, To: to.state, OldLimit: l.conns, NewLimit: to.conns, Ceiling: to.ceiling,
+		OldRate: l.rate, NewRate: to.rate, RateCeiling: to.ceilRat, Until: to.until,
 	}
 }
 
-// limits combines the path's controllers with its overrides, dropping the
-// overrides that ended.
+// limits combines the path's controllers with overrides, which the
+// caller has narrowed to those in force.
 func (p *pool) limits(now time.Time, ceiling int, rateCeiling float64, overrides []Override) limits {
 	l := limits{conns: p.ctl.current(ceiling), ceiling: ceiling, ceilRat: rateCeiling}
 	_, l.rate = p.rate.current(now, rateCeiling)

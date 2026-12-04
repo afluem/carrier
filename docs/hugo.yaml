@@ -49,7 +49,7 @@ menu:
       weight: 3
 
 params:
-  description: Outbound SMTP delivery as a Go library - MX lookup, reused SMTP sessions, STARTTLS and MTA-STS, connections and rate per sending address and mailbox provider adapted to throttle replies, and an explained outcome for every attempt, on a queue you implement.
+  description: Outbound SMTP delivery as a Go library - MX lookup, reused SMTP sessions, STARTTLS and enforcement of the MTA-STS policy you supply, connections and rate per sending address and mailbox provider adapted to throttle replies, and an explained outcome for every attempt, on a queue you implement.
   editURL:
     enable: true
     base: https://github.com/afluem/carrier/edit/main/docs/content
@@ -62,9 +62,9 @@ params:
       records an Outcome for each attempt. It depends only on the standard
       library and github.com/afluem/bounce.
     instructions:
-      - "Common path: `e := &carrier.Engine{Queue: q, Resolver: net.DefaultResolver, Dialer: carrier.Dialer{HELO: ...}, Route: ...}; e.Run(ctx)`. For production without a database `q, err := spoolqueue.Open(dir); defer q.Close(); q.Add(ctx, item)` (durable on local disk, one process per directory). For tests `q := &memqueue.Queue{OnRecord: ...}; q.Add(item)` (in memory, not durable). On PostgreSQL `sqlqueue.Migrate(ctx, db)` then `q := &sqlqueue.Queue{DB: db, OnRecord: ...}` (module `github.com/afluem/carrier/sqlqueue`; `AddTx` queues in the caller's transaction, `OnRecord` writes in the recording one). On another store implement `carrier.Queue` (`Claim(ctx, max)`, `Record(ctx, item, outcome)`) and check it with `queuetest.Run`."
+      - "Common path: `e := &carrier.Engine{Queue: q, Resolver: net.DefaultResolver, Dialer: carrier.Dialer{HELO: ...}, Route: ...}; e.Run(ctx)`. For production without a database `q, err := spoolqueue.Open(dir); defer q.Close(); q.Add(ctx, item)` (durable on local disk, one process per directory). For tests `q := &memqueue.Queue{OnRecord: ...}; q.Add(ctx, item)` (in memory, not durable). On PostgreSQL `sqlqueue.Migrate(ctx, db)` then `q := &sqlqueue.Queue{DB: db, OnRecord: ...}` (module `github.com/afluem/carrier/sqlqueue`; `AddTx` queues in the caller's transaction, `OnRecord` writes in the recording one). On another store implement `carrier.Queue` (`Claim(ctx, max)`, `Record(ctx, item, outcome)`) and check it with `queuetest.Run`."
       - "Read `Outcome.Status` (delivered, bounced, deferred) then `Outcome.Reason`. A deferral is due at `NotBefore` when set. `Outcome.Uncertain` means the server may already have the message; a retry may duplicate it."
-      - "`Record` must be idempotent and must ignore a deferral whose `Item.Claim` is not the item's current claim. A queue lease must exceed `AttemptTimeout` plus one transaction (more than 9 minutes with the defaults)."
+      - "`Record` must be idempotent and must ignore a deferral whose `Item.Claim` is not the item's current claim. A queue lease must exceed `AttemptTimeout` plus one transaction (more than 10 minutes 30 seconds with the defaults and one recipient; the shipped queues default to 15 minutes)."
       - "Limits are per process: give each sending address one Engine. Share budgets through `Engine.Admit`. Move an address with `SnapshotSource` then `Restore`."
       - "To slow or pause a provider, call `Engine.PreviewOverride(o)` first, then `Engine.Override(o)` with `Actor`, `Reason` and `Until`; overrides only lower limits. `Engine.Paths` reads the state."
       - "Tests dial `carriertest.MX` and set `Destination: carriertest.AnyDestination`; the default `PublicOnly` refuses 127.0.0.1."

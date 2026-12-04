@@ -41,7 +41,7 @@ type MX struct {
 	// the connection; a 421 reply closes after it.
 	Reply func(line string) string
 	// BreakTLS answers STARTTLS and then closes; Drop closes after each
-	// accepted message.
+	// message accepted with the default reply, not one Reply answered.
 	BreakTLS, Drop bool
 
 	ln       net.Listener
@@ -110,7 +110,8 @@ func (m *MX) Count(verb string) int {
 	return n
 }
 
-// Messages returns the body of each message taken, in order.
+// Messages returns the body of each message received after DATA, in
+// order, whatever the reply to it.
 func (m *MX) Messages() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -256,10 +257,29 @@ func (m *MX) session(c net.Conn) {
 	}
 }
 
-// Certificate returns a server configuration for host, with a leaf that
-// expires at notAfter, and the pool of the CA that issued it.
-func Certificate(t testing.TB, host string, notAfter time.Time) (*tls.Config, *x509.CertPool) {
+// Leaf is the server certificate Certificate issues, which its options
+// change.
+type Leaf struct {
+	// NotAfter is when the leaf expires; it starts an hour from now.
+	NotAfter time.Time
+	// DNSNames and IPAddresses are the names the leaf holds; DNSNames
+	// starts with the host.
+	DNSNames    []string
+	IPAddresses []netip.Addr
+}
+
+// Certificate returns a server configuration for host, with a leaf from a
+// new test CA changed by opts, and the pool of that CA.
+func Certificate(t testing.TB, host string, opts ...func(*Leaf)) (*tls.Config, *x509.CertPool) {
 	t.Helper()
+	l := Leaf{NotAfter: time.Now().Add(time.Hour), DNSNames: []string{host}}
+	for _, o := range opts {
+		o(&l)
+	}
+	ips := make([]net.IP, len(l.IPAddresses))
+	for i, a := range l.IPAddresses {
+		ips[i] = a.AsSlice()
+	}
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -282,8 +302,8 @@ func Certificate(t testing.TB, host string, notAfter time.Time) (*tls.Config, *x
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
-		NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: notAfter,
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: host}, DNSNames: l.DNSNames, IPAddresses: ips,
+		NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: l.NotAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, caCert, &key.PublicKey, caKey)

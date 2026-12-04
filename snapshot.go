@@ -11,8 +11,9 @@ import (
 )
 
 // SnapshotVersion is the Version of the Snapshot this package writes and
-// restores; it changes when a field changes meaning.
-const SnapshotVersion = 1
+// restores; it changes when a field changes meaning or name. Version 2
+// renamed PathState.Until to SignalUntil and RateStep to RateSince.
+const SnapshotVersion = 2
 
 // ErrSnapshotVersion: Restore got a Snapshot of another version, which it
 // cannot read safely.
@@ -28,7 +29,8 @@ type Snapshot struct {
 	Overrides []Override
 }
 
-// NoteKind is what Restore changed in a Snapshot.
+// NoteKind is what Restore changed in a Snapshot. The values are a contract
+// for stored events: a new one may be added, a value is never renamed.
 type NoteKind string
 
 // What Restore changes.
@@ -42,7 +44,8 @@ const (
 	// NoteRateReset: a rate that is not a finite number of at least 0
 	// starts at its ceiling.
 	NoteRateReset NoteKind = "rate-reset"
-	// NoteOverrideDropped: Engine.Override would refuse the override now,
+	// NoteOverrideDropped: the override fails a check of Engine.Override
+	// other than the known Provider (reason, actor, effect, rate, end),
 	// or an earlier one has its Key.
 	NoteOverrideDropped NoteKind = "override-dropped"
 )
@@ -58,13 +61,7 @@ type RestoreNote struct {
 }
 
 // MaxSignalPause is the longest pause a shaping rule sets.
-var MaxSignalPause = func() time.Duration {
-	var longest time.Duration
-	for _, r := range shapingRules {
-		longest = max(longest, r.pause)
-	}
-	return longest
-}()
+const MaxSignalPause = 2 * time.Hour
 
 // PathState is what a path has learned: its connection limit, pause and
 // last signal, and its rate. Sessions and the deferral window are not
@@ -76,13 +73,13 @@ type PathState struct {
 	Limit int
 	// Clean counts deliveries since the limit last rose.
 	Clean int
-	// Until is the end of a pause from a signal, zero when none.
-	Until time.Time
-	Last  Signal
+	// SignalUntil is the end of a pause from a signal, zero when none.
+	SignalUntil time.Time
+	Last        Signal
 	// Rate is the adaptive rate (messages a second); 0 starts at the
-	// ceiling. RateStep is when its current clean interval began.
-	Rate     float64
-	RateStep time.Time
+	// ceiling. RateSince is when its current clean interval began.
+	Rate      float64
+	RateSince time.Time
 }
 
 // Snapshot returns the state of every path not forgotten (PathTTL),
@@ -94,8 +91,9 @@ func (e *Engine) Snapshot() Snapshot {
 }
 
 // SnapshotSource is Snapshot of the paths that leave from source and of
-// the overrides that name it (not those of every source), for a source
-// that moves to another Engine.
+// the overrides that name it (not those of every source, unless source
+// is the zero Addr, which is how they are stored), for a source that
+// moves to another Engine.
 func (e *Engine) SnapshotSource(source netip.Addr) Snapshot {
 	return e.snapshot(func(a netip.Addr) bool { return a == source })
 }
@@ -112,8 +110,8 @@ func (e *Engine) snapshot(keep func(netip.Addr) bool) Snapshot {
 		}
 		out = append(out, PathState{
 			Source: k.source, Provider: k.provider,
-			Limit: p.ctl.limit, Clean: p.ctl.clean, Until: p.ctl.until, Last: p.ctl.last,
-			Rate: p.rate.rate, RateStep: p.rate.step,
+			Limit: p.ctl.limit, Clean: p.ctl.clean, SignalUntil: p.ctl.until, Last: p.ctl.last,
+			Rate: p.rate.rate, RateSince: p.rate.step,
 		})
 	}
 	slices.SortFunc(out, func(a, b PathState) int {
@@ -128,11 +126,13 @@ func (e *Engine) snapshot(keep func(netip.Addr) bool) Snapshot {
 // Restore sets the learned state of each path in s, as Snapshot returned
 // it, and its overrides. It refuses a Snapshot of another Version
 // (ErrSnapshotVersion) and restores nothing then. It clamps a pause to
-// MaxSignalPause from now, starts a negative limit anew and a rate that
-// is not a finite number at its ceiling, and drops an override
-// Engine.Override would refuse now (one that ends more than MaxOverride
-// from now, has no reason or actor) or whose Key an earlier one has;
-// each such change is a RestoreNote. A Provider no longer known is kept,
+// MaxSignalPause from now, starts a negative limit or clean count anew
+// and a rate that is negative or not a finite number at its ceiling, and
+// drops an override Engine.Override would refuse now (one that ends more
+// than MaxOverride from now, has no reason or actor) or whose Key an
+// earlier one has; each such change is a RestoreNote, except an override
+// that ended between s.At and now, which is replayed as expired without
+// one. A Provider no longer known is kept,
 // since the path may come back, and limits are clamped to the current
 // ceilings when used. With s.At set and not after now, Restore emits
 // the Transitions between At and now, as if the Engine had run: a pause
@@ -196,13 +196,13 @@ func (e *Engine) Restore(s Snapshot) ([]RestoreNote, error) {
 		if st.Limit < 0 || st.Clean < 0 {
 			note(NoteLimitReset, st.Source, st.Provider, "", fmt.Sprintf("limit %d, clean %d", st.Limit, st.Clean))
 		}
-		until := st.Until
+		until := st.SignalUntil
 		if last := now.Add(MaxSignalPause); until.After(last) {
 			note(NotePauseClamped, st.Source, st.Provider, "", fmt.Sprintf("pause until %s, past %s", until.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339)))
 			until = last
 		}
 		p.ctl = controller{limit: max(0, st.Limit), clean: max(0, st.Clean), until: until, last: st.Last}
-		p.rate = rateCtl{step: st.RateStep}
+		p.rate = rateCtl{step: st.RateSince}
 		switch {
 		case st.Rate > 0 && !math.IsInf(st.Rate, 0):
 			p.rate.rate = st.Rate

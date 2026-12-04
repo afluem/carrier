@@ -15,8 +15,10 @@ carrier delivers. It does not:
 
 - accept mail: no SMTP server (Postfix's `smtpd`, KumoMTA's listeners);
   use a Go SMTP server library, or queue from your own API;
-- sign DKIM or rewrite headers: sign before `Queue.Add`, since carrier
-  sends `Raw` as given and refuses a bare CR rather than rewrite it;
+- sign DKIM or rewrite headers: sign before `Queue.Add`, over CRLF
+  line ends, since carrier changes `Raw` only as the wire needs (a bare
+  LF becomes CRLF, a final CRLF is added when missing, leading dots are
+  doubled) and refuses a bare CR rather than rewrite it;
 - write bounce messages (DSNs): a `bounced` outcome, and an `expired`
   one, is yours to return to the sender;
 - verify DANE: MTA-STS only, through `Engine.TLSPolicy`.
@@ -42,14 +44,16 @@ every adaptation is per path.
 | Postfix | KumoMTA | carrier |
 |---|---|---|
 | `smtp_bind_address`, `sender_dependent_default_transport_maps` | `egress_source`, `egress_pool` and its selection | `Engine.Route` returns the item's `Source`: public `Addr`, `Local` bind address and `HELO` |
-| per destination domain or next hop | `site_name` from the MX set, `mx_rollup`, `provider` blocks | the provider from the MX hosts (`DefaultProviders`, `ProviderOf`), else the `Site` of the MX set, so hosted domains share one path |
+| per destination domain or next hop | `site_name` from the MX set, `mx_rollup`, `provider` blocks | the provider from the MX hosts (`DefaultProviders()`, `ProviderOf`), else the `Site` of the MX set, so hosted domains share one path |
 | `smtp_destination_concurrency_limit` (20), `initial_destination_concurrency` (5) | `connection_limit` (32) | `Engine.Connections` per source and provider (5 by default, or the provider's), reached by slow start |
 | `default_destination_rate_delay` | `max_message_rate` | `Engine.Rate`, messages a second per source and provider |
-| `smtp_connection_cache_destinations` | `max_deliveries_per_connection` (1024) | sessions are always reused; `MessagesPerSession` (10, or the provider's) |
+| `smtp_connection_cache_destinations`, `smtp_connection_reuse_count_limit` (0, no limit) | `max_deliveries_per_connection` (1024) | sessions are always reused; `Engine.MessagesPerSession`, else the provider's, else 10 |
 | `smtp_tls_security_level` | `enable_tls`, `enable_mta_sts` | `Dialer.TLS` (`TLSOpportunistic`, `TLSRequired`); `Engine.TLSPolicy` returns the MTA-STS policy you fetch and cache |
 
-The connection and per-session values of `DefaultProviders` are taken
-from KumoMTA's community shaping file, each entry with its source
+The connection and per-session values of `DefaultProviders()` are taken
+from KumoMTA's shaping files (policy-extras and community) and, for
+Comcast and Orange, from the provider's own page, each entry with its
+source
 ([Providers](../../reference/providers/)).
 
 ## Shaping
@@ -97,7 +101,7 @@ if err != nil {
 	return err
 }
 defer q.Close()
-q.OnRecord = func(it carrier.Item, out carrier.Outcome) {
+q.OnRecord = func(_ context.Context, it carrier.Item, out carrier.Outcome) {
 	log.Printf("%s %s %s %s", it.ID, out.Status, out.Reason, out.Provider)
 }
 e := &carrier.Engine{

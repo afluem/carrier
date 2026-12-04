@@ -4,7 +4,7 @@
 //	func TestQueue(t *testing.T) {
 //		queuetest.Run(t, func(t *testing.T) queuetest.Harness {
 //			q := newQueue(t)
-//			return queuetest.Harness{Queue: q, Add: q.add}
+//			return queuetest.Harness{Queue: q, Add: q.Add}
 //		})
 //	}
 package queuetest
@@ -25,8 +25,9 @@ import (
 // in flight does not hold any back.
 type Harness struct {
 	Queue carrier.Queue
-	// Add stores item, due now, and returns the ID the queue gave it.
-	Add func(ctx context.Context, item carrier.Item) (string, error)
+	// Add stores item, due now, and returns it with the ID the queue gave
+	// it, as the Add method of memqueue, spoolqueue and sqlqueue does.
+	Add func(ctx context.Context, item carrier.Item) (carrier.Item, error)
 	// Expire ends the lease of a claimed item now, as its timeout would,
 	// so it can be claimed again. Nil skips the subtests that need it:
 	// a late delivery, and a stale claim's deferral, which also needs
@@ -38,8 +39,8 @@ type Harness struct {
 // Claim hands out at most max due items and never one item to two
 // claimers; an item comes back as it was added; a delivered or bounced
 // item is never claimed again; a deferred item is claimed again from its
-// Outcome.NotBefore, not before; the same outcome recorded twice is
-// stored once; and, with Expire, a delivered outcome recorded after the
+// Outcome.NotBefore, not before; a delivered outcome recorded twice is
+// accepted both times and the item stays ended; and, with Expire, a delivered outcome recorded after the
 // lease ran out ends the item, past a deferred one from the later claim,
 // and a deferral from the earlier claim changes nothing while the later
 // one holds the item.
@@ -210,11 +211,11 @@ func add(t *testing.T, h Harness, n int) []carrier.Item {
 			To:   []string{"user@" + domain},
 			Raw:  fmt.Appendf(nil, "Subject: %d\r\n\r\nbody\r\n", i),
 		}}
-		id, err := h.Add(t.Context(), it)
+		added, err := h.Add(t.Context(), it)
 		if err != nil {
 			t.Fatal(err)
 		}
-		it.ID = id
+		it.ID = added.ID
 		items[i] = it
 	}
 	return items

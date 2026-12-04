@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// PolicyType is the policy type of a TLS report (RFC 8460 section 4.3).
+// PolicyType is the policy type of a TLS report (RFC 8460 section 4.4).
 type PolicyType string
 
 // Policy types a TLSPolicy has.
@@ -48,7 +48,7 @@ func (p *TLSPolicy) Matches(host string) bool {
 		pattern = lowerASCII(pattern)
 		if suffix, ok := strings.CutPrefix(pattern, "*."); ok {
 			label, rest, found := strings.Cut(host, ".")
-			if suffix = strings.TrimSuffix(suffix, "."); suffix != "" && found && label != "" && rest == suffix {
+			if suffix = strings.TrimSuffix(suffix, "."); suffix != "" && !strings.Contains(suffix, "*") && found && label != "" && rest == suffix {
 				return true
 			}
 			continue
@@ -60,13 +60,15 @@ func (p *TLSPolicy) Matches(host string) bool {
 	return false
 }
 
-// TLSResult is what a session's TLS came to for a TLS report (RFC 8460
-// section 4.3): success or a failure's result type.
+// TLSResult is what a session's TLS came to for a TLS report: success,
+// which a report counts, or the result type of a failure (RFC 8460
+// section 4.3).
 type TLSResult string
 
 // Results of a SessionLog. TLSUnreported is a session a report does not
-// count: one that ended before STARTTLS, ran in clear text by choice, or
-// reused a connection already counted.
+// count: one whose setup failed for a reason other than STARTTLS or the
+// handshake, before or after TLS started, one that ran in clear text by
+// choice, or one that reused a connection already counted.
 const (
 	TLSUnreported              TLSResult = ""
 	TLSSuccess                 TLSResult = "success"

@@ -9,7 +9,8 @@ description: What carrier promises about loss, duplicates, shutdown, hostile ser
 - No outcome is dropped silently: each attempt is recorded, and a
   `Record` that keeps failing goes to `OnRecordError`.
 - Shutdown never cuts a transaction whose `DATA` the server answered; it
-  runs to its reply under `DataTimeout` (2 minutes).
+  runs to its reply, with `DataTimeout` (2 minutes) for the message and
+  again for the reply.
 - A hostile receiving server cannot grow memory past `MaxReply`
   (64 KiB) per reply, receive a smuggled second message (a bare CR is
   refused), or pull connections to private networks (non-public
@@ -19,8 +20,10 @@ description: What carrier promises about loss, duplicates, shutdown, hostile ser
 - Automation and operators only lower limits, never above the ceilings
   you set. Each override carries an actor, a reason and an end, and
   every change is a `Transition`.
-- `Outcome.Reason` and `Transition.Cause` values are stored contracts:
-  new values may appear, none is renamed.
+- The string values that land in stored outcomes, transitions and
+  snapshots are contracts: `Outcome.Reason`, `Transition.Cause`,
+  `Bound`, `Class`, `Scope`, `State`, `NoteKind` and `Signal.Rule`.
+  New values may appear, none is renamed.
 
 ## What it does not promise
 

@@ -25,10 +25,12 @@ they can read, test and run inside their own process.
 
 ## What carrier does not do
 
-carrier does not accept mail, store or schedule the queue, sign DKIM,
-read bounces or DMARC reports, or coordinate nodes. It depends on the
-standard library and [bounce](https://github.com/afluem/bounce) only: no
-database, no Redis, no coordinator. Under a fake clock and a seeded
+The Engine does not accept mail, store or schedule the queue, sign DKIM,
+read bounces or DMARC reports, or coordinate nodes; the queue is yours,
+or one of `memqueue`, `spoolqueue` and `sqlqueue`. The root module
+depends on the standard library and
+[bounce](https://github.com/afluem/bounce) only: no database, no Redis,
+no coordinator; `sqlqueue`, its own module, adds PostgreSQL. Under a fake clock and a seeded
 random source a run replays with the same results.
 
 {{< cards >}}

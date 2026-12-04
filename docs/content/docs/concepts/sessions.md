@@ -34,10 +34,13 @@ closes the channel (RFC 5321 section 3.8), and a failure without a reply
   (`Verified`); `TLSRequired` fails without STARTTLS or a certificate
   valid for the host, as an MTA-STS policy in enforce mode needs; a failed
   handshake wraps `ErrTLSHandshake` and the certificate error.
-- EHLO, falling back to HELO when the server refuses EHLO. A HELO name
+- EHLO, falling back to HELO when the server answers EHLO with a 5xx
+  reply. A HELO name
   with a space, a control character or a non-ASCII byte is refused before
   the connection (`ErrAddress`), so it cannot inject a command.
-- Replies: each reply, its continuation lines included, is read up to
+- Replies: a reply is read by the first digit of its code, so any 2yz
+  completes a command (RFC 5321 section 4.2), and a code with no text is
+  accepted. Each reply, its continuation lines included, is read up to
   `MaxReply` (64 KiB); past it the session breaks with
   `ErrReplyTooLarge`, so a hostile server cannot grow the process's
   memory, and after the end of data the message is unconfirmed.
@@ -46,10 +49,19 @@ closes the channel (RFC 5321 section 3.8), and a failure without a reply
   refused before MAIL as a permanent `ErrBareCR` (RFC 5321 section
   2.3.8), since a receiver that ends the data on it would take a second,
   smuggled message from the same connection. carrier does not rewrite
-  it: the body may be DKIM-signed.
-- `SIZE` (refuses a message over the announced size before MAIL),
-  `8BITMIME` (`BODY=8BITMIME` for an 8-bit message) and `SMTPUTF8` (a
-  non-ASCII address needs it).
+  it: the body may be DKIM-signed, so sign over CRLF line ends.
+- `SIZE` (declares the size as sent and refuses a message over the
+  announced size before MAIL), `8BITMIME` (`BODY=8BITMIME` for an 8-bit
+  message) and `SMTPUTF8` (a non-ASCII address needs it). carrier does
+  not convert a message: an 8-bit body goes as it is to a server that
+  does not offer `8BITMIME`, and non-ASCII headers under an ASCII
+  envelope go without `SMTPUTF8`, which RFC 6152 and RFC 6531 forbid, so
+  encode for 7-bit transport before queueing when a receiver needs it.
+- Timeouts: `CommandTimeout` (30s) for each command and `DataTimeout`
+  (2 minutes) for the message and again for its reply. They are below
+  the minimums RFC 5321 section 4.5.3.2 suggests (5 minutes for MAIL
+  and RCPT, 10 for the reply after the message), a choice for a queue
+  that retries; raise them on the `Dialer` for slow receivers.
 - Per-recipient results: a refused RCPT goes into `Result.Refused` and the
   message goes to the other recipients. When every recipient is refused,
   `Send` returns the first temporary refusal, else the last, with every

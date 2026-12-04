@@ -37,8 +37,9 @@ err := e.Run(ctx)
 ```
 
 Each outcome is delivered, bounced or deferred, with a stable `Reason`.
-A Gmail `421 4.7.28` pauses that sending address's path to Google and
-cuts its rate; the other paths keep sending.
+A Gmail `421 4.7.28` pauses that sending address's path to Google,
+restarts it at one connection and halves its rate when you set one; the
+other paths keep sending.
 
 carrier does not accept mail, sign DKIM or coordinate nodes: the
 program that embeds it does. The queue needs no database: `spoolqueue`

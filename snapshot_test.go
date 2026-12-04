@@ -115,8 +115,8 @@ func TestRestoreClampsAPause(t *testing.T) {
 	e.Now = clk.Now
 	last := clk.Now().Add(carrier.MaxSignalPause)
 	notes := mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{
-		{Provider: "mx.example.com", Limit: 1, Until: clk.Now().Add(2400 * time.Hour)},
-		{Provider: "mx.example.org", Limit: 1, Until: last},
+		{Provider: "mx.example.com", Limit: 1, SignalUntil: clk.Now().Add(2400 * time.Hour)},
+		{Provider: "mx.example.org", Limit: 1, SignalUntil: last},
 	}})
 	ps := e.Paths()
 	if !ps[0].Until.Equal(last) || !ps[1].Until.Equal(last) {
@@ -175,7 +175,7 @@ func TestRestoreKeepsCleanCount(t *testing.T) {
 	}
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	tr := rec.All()
-	if p := path(t, e); p.Limit != 3 || len(tr) != 1 || tr[0].Limit != 2 || tr[0].NewLimit != 3 {
+	if p := path(t, e); p.Limit != 3 || len(tr) != 1 || tr[0].OldLimit != 2 || tr[0].NewLimit != 3 {
 		t.Errorf("path %+v, transitions %+v; want one rise from 2 to 3, none from the restore itself", p, tr)
 	}
 }
@@ -282,7 +282,7 @@ func TestRestoreWithoutATimeEmitsNothing(t *testing.T) {
 	e := engine(carriertest.NewMX(t), &memQueue{})
 	e.Now, e.OnTransition = clk.Now, rec.Add
 	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{
-		{Provider: "mx.example.com", Limit: 1, Until: clk.Now().Add(-time.Minute), Last: carrier.Signal{Class: carrier.ClassThrottle}},
+		{Provider: "mx.example.com", Limit: 1, SignalUntil: clk.Now().Add(-time.Minute), Last: carrier.Signal{Class: carrier.ClassThrottle}},
 	}})
 	path(t, e)
 	if tr := rec.All(); len(tr) != 0 {
@@ -296,7 +296,7 @@ func TestRestoreFromTheFutureDoesNotRampTheRate(t *testing.T) {
 	e.Now = clk.Now
 	e.Rate = func(netip.Addr, string) float64 { return 10 }
 	mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, At: clk.Now().Add(time.Hour), Paths: []carrier.PathState{
-		{Provider: "mx.example.com", Limit: 1, Rate: 1, RateStep: clk.Now()},
+		{Provider: "mx.example.com", Limit: 1, Rate: 1, RateSince: clk.Now()},
 	}})
 	if p := path(t, e); !near(p.Rate, 1) {
 		t.Errorf("rate %v, want 1: a snapshot taken after now must not step the rate", p.Rate)
@@ -349,7 +349,7 @@ func TestRestoreIntoARunningEngine(t *testing.T) {
 	clash := held
 	clash.ID = "other"
 	notes := mustRestore(t, e, carrier.Snapshot{Version: carrier.SnapshotVersion, Paths: []carrier.PathState{
-		{Source: a, Provider: "google", Limit: 1, Until: clk.Now().Add(10 * time.Minute), Last: carrier.Signal{Class: carrier.ClassThrottle}},
+		{Source: a, Provider: "google", Limit: 1, SignalUntil: clk.Now().Add(10 * time.Minute), Last: carrier.Signal{Class: carrier.ClassThrottle}},
 	}, Overrides: []carrier.Override{held, moved, clash, moved}})
 	if len(notes) != 1 || notes[0].Override != "other" || !strings.Contains(notes[0].Reason, "in force") {
 		t.Errorf("notes %+v, want only the clashing key dropped", notes)

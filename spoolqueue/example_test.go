@@ -21,7 +21,7 @@ func Example() {
 		log.Fatal(err)
 	}
 	defer q.Close()
-	q.OnRecord = func(it carrier.Item, out carrier.Outcome) {
+	q.OnRecord = func(_ context.Context, it carrier.Item, out carrier.Outcome) {
 		log.Printf("%s %s %s %s", it.ID, out.Status, out.Reason, out.Provider)
 	}
 

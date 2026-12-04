@@ -18,26 +18,38 @@ type Provider struct {
 	Connections        int
 	MessagesPerSession int
 	Rate               float64
-	// Source says where the ceilings come from: a URL of the provider's
-	// documentation, or "practice" for values other MTAs ship.
-	Source string
+	// Reference says where the ceilings come from: a URL of the
+	// provider's documentation, or "practice" for values other MTAs ship.
+	Reference string
 }
 
-const kumoShaping = "practice: KumoMTA assets/policy-extras/shaping.toml (2026-02-06)"
+const (
+	kumoShaping      = "practice: KumoMTA assets/policy-extras/shaping.toml (2026-02-06)"
+	kumoCommunity    = "practice: KumoMTA assets/community/shaping.toml (2026-09-18)"
+	orangePostmaster = "https://postmaster.orange.fr/"
+)
 
-// DefaultProviders are the providers an Engine knows without
-// Engine.Providers. The suffixes were checked against the MX records of
-// the providers' domains on 2026-12-02; only Comcast publishes its
-// limits.
-var DefaultProviders = []Provider{
-	{Name: "google", MXSuffixes: []string{".google.com", ".googlemail.com"}, Connections: 5, MessagesPerSession: 50, Source: kumoShaping},
-	{Name: "yahoo", MXSuffixes: []string{".yahoodns.net"}, Connections: 10, MessagesPerSession: 20, Source: kumoShaping},
-	{Name: "outlook", MXSuffixes: []string{".olc.protection.outlook.com"}, Connections: 5, MessagesPerSession: 50, Source: kumoShaping},
-	{Name: "microsoft365", MXSuffixes: []string{".mail.protection.outlook.com", ".mx.microsoft"}, Connections: 5, MessagesPerSession: 50, Source: kumoShaping},
-	{Name: "icloud", MXSuffixes: []string{".icloud.com"}, Connections: 10, MessagesPerSession: 5, Source: kumoShaping},
-	{Name: "comcast", MXSuffixes: []string{".comcast.net"}, Connections: 25, MessagesPerSession: 1000, Source: "https://www.xfinity.com/support/articles/email-errors"},
-	{Name: "gmx", MXSuffixes: []string{".gmx.net", ".web.de"}, Connections: 4, MessagesPerSession: 20, Source: kumoShaping},
-	{Name: "orange", MXSuffixes: []string{".orange.fr"}, Connections: 2, MessagesPerSession: 100, Source: kumoShaping},
+// DefaultProviders returns the providers an Engine knows without
+// Engine.Providers, a new copy on each call. The suffixes were checked
+// against the MX records of the providers' domains on 2026-12-04; only
+// Comcast and Orange publish their limits.
+func DefaultProviders() []Provider {
+	out := slices.Clone(defaultProviders)
+	for i := range out {
+		out[i].MXSuffixes = slices.Clone(out[i].MXSuffixes)
+	}
+	return out
+}
+
+var defaultProviders = []Provider{
+	{Name: "google", MXSuffixes: []string{".google.com", ".googlemail.com", ".smtp.goog"}, Connections: 5, MessagesPerSession: 50, Reference: kumoShaping},
+	{Name: "yahoo", MXSuffixes: []string{".yahoodns.net"}, Connections: 10, MessagesPerSession: 20, Reference: kumoShaping},
+	{Name: "outlook", MXSuffixes: []string{".olc.protection.outlook.com"}, Connections: 5, MessagesPerSession: 50, Reference: kumoShaping},
+	{Name: "microsoft365", MXSuffixes: []string{".mail.protection.outlook.com", ".mx.microsoft"}, Connections: 5, MessagesPerSession: 50, Reference: kumoShaping},
+	{Name: "icloud", MXSuffixes: []string{".icloud.com"}, Connections: 10, MessagesPerSession: 5, Reference: kumoShaping},
+	{Name: "comcast", MXSuffixes: []string{".comcast.net"}, Connections: 25, MessagesPerSession: 1000, Reference: "https://www.xfinity.com/support/articles/email-errors"},
+	{Name: "gmx", MXSuffixes: []string{".gmx.net", ".web.de"}, Connections: 4, MessagesPerSession: 20, Reference: kumoCommunity},
+	{Name: "orange", MXSuffixes: []string{".orange.fr"}, Connections: 2, MessagesPerSession: 100, Reference: orangePostmaster},
 }
 
 // ProviderOf returns the first provider whose MX suffixes match every
@@ -100,7 +112,7 @@ func (e *Engine) rateCeiling(key poolKey) float64 {
 
 func (e *Engine) providers() []Provider {
 	if e.Providers == nil {
-		return DefaultProviders
+		return defaultProviders
 	}
 	return e.Providers
 }
@@ -127,11 +139,13 @@ func (e *Engine) provider(domain string, hosts []string) string {
 }
 
 func (e *Engine) messagesPerSession(key poolKey) int {
+	if e.MessagesPerSession != nil {
+		if n := e.MessagesPerSession(key.source, key.provider); n > 0 {
+			return n
+		}
+	}
 	if p, ok := e.known(key.provider); ok && p.MessagesPerSession > 0 {
 		return p.MessagesPerSession
-	}
-	if e.MessagesPerSession > 0 {
-		return e.MessagesPerSession
 	}
 	return DefaultMessagesPerSession
 }

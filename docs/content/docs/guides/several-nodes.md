@@ -23,14 +23,18 @@ Scheduling of deferred items, retries and expiry belong to the `Queue`.
 `Version` (`SnapshotVersion`) and `At`, what each path has learned
 (connection limit, pause and last signal, rate and its ramp) as
 `PathState` values, and the overrides in force. `Restore` hands it to a
-new Engine, so a restart keeps a pause and its backoff.
+new Engine, so a restart keeps a pause, the connection limit and the cut rate that
+came with it.
 
-`Restore` refuses another version (`ErrSnapshotVersion`) whole and
-returns a `RestoreNote` for each change it makes: a pause clamped to
+`Restore` refuses another version (`ErrSnapshotVersion`) whole, such as
+a version 1 snapshot, whose `PathState` named `SignalUntil` `Until` and
+`RateSince` `RateStep`; the path then learns again from its first
+deliveries. It returns a `RestoreNote` for each change it makes: a pause clamped to
 `MaxSignalPause` (2 hours, the longest rule pause) from now, a negative
-limit or a rate that is not a finite number started anew, an override
-`Engine.Override` would refuse (one that ends more than `MaxOverride`
-away, has no reason or actor) or whose `Key` an earlier one has. Limits
+limit or clean count, or a rate that is negative or not a finite number,
+started anew, an override `Engine.Override` would refuse for its fields
+(one that ends more than `MaxOverride` away, has no reason or actor; an
+unknown `Provider` is kept) or whose `Key` an earlier one has. Limits
 are clamped to the current ceilings when used.
 
 With `At` set, `Restore` emits the `Transition`s of what changed while

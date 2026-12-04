@@ -200,7 +200,7 @@ func FuzzClassify(f *testing.F) {
 	f.Add(0, "", "", true, string(bounce.StageConnect))
 	f.Fuzz(func(t *testing.T, code int, enhanced, text string, temporary bool, stage string) {
 		sig := carrier.Classify(&carrier.Error{Stage: bounce.Stage(stage), Temporary: temporary, Session: true, Reply: carrier.Reply{Code: code, Enhanced: enhanced, Text: text}})
-		if sig.Class != carrier.ClassNone && (sig.Rule == "" || sig.Source == "") {
+		if sig.Class != carrier.ClassNone && (sig.Rule == "" || sig.Reference == "") {
 			t.Fatalf("signal %+v without its rule and source", sig)
 		}
 		if !temporary && sig.Class != carrier.ClassNone {
@@ -211,8 +211,8 @@ func FuzzClassify(f *testing.F) {
 
 func FuzzRestore(f *testing.F) {
 	clk := newClock()
-	f.Add([]byte(`{"Version":1,"At":"2026-12-02T12:00:00Z","Paths":[{"Source":"192.0.2.1","Provider":"gmail","Limit":3,"Rate":2}]}`))
-	f.Add([]byte(`{"Version":1,"Overrides":[{"Provider":"gmail","Pause":true,"Actor":"a","Reason":"r","Until":"2026-12-02T13:00:00Z"}]}`))
+	f.Add([]byte(`{"Version":2,"At":"2026-12-02T12:00:00Z","Paths":[{"Source":"192.0.2.1","Provider":"gmail","Limit":3,"Rate":2}]}`))
+	f.Add([]byte(`{"Version":2,"Overrides":[{"Provider":"gmail","Pause":true,"Actor":"a","Reason":"r","Until":"2026-12-02T13:00:00Z"}]}`))
 	f.Add([]byte(`{}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		var s carrier.Snapshot

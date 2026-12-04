@@ -34,7 +34,8 @@ e := &carrier.Engine{
 }
 ```
 
-`MX.Dial` serves each session in memory, so no socket opens; `MX.Port`
+`MX.Dial` serves each session in memory, so the Engine opens no
+connection (`NewMX` still listens on 127.0.0.1); `MX.Port`
 serves the same script over TCP on 127.0.0.1 instead. `Clock.Add` moves
 time and fires the Engine's waits; `Clock.Waiting` says when the Engine
 waits. `MX.Lines`, `Messages`, `Connections` and `Peak` report what the
@@ -44,7 +45,8 @@ STARTTLS.
 ## Fuzzing and benchmarks
 
 Fuzz targets check what a hostile server or a malformed input can do:
-any byte stream as replies never panics and fails as a session `*Error`;
+any byte stream as replies never panics, and a failure is an `*Error`
+(temporary and of the session when `Dial` fails);
 any body either is refused (`ErrBareCR`) or reaches the server with CRLF
 lines, every leading dot doubled and the same text once unstuffed;
 `MailHosts`, `TLSPolicy.Matches`, `Classify` and `Restore` keep their

@@ -17,6 +17,7 @@ func TestProviderOf(t *testing.T) {
 		want  string
 	}{
 		{"gmail", []string{"gmail-smtp-in.l.google.com.", "alt1.gmail-smtp-in.l.google.com."}, "google"},
+		{"google workspace on smtp.goog", []string{"smtp.google.com.", "mx1.smtp.goog.", "mx2.smtp.goog."}, "google"},
 		{"aol on yahoo", []string{"mx-aol.mail.gm0.yahoodns.net."}, "yahoo"},
 		{"outlook.com", []string{"outlook-com.olc.protection.outlook.com."}, "outlook"},
 		{"microsoft 365 tenant", []string{"example-com.mail.protection.outlook.com."}, "microsoft365"},
@@ -27,14 +28,14 @@ func TestProviderOf(t *testing.T) {
 		{"no hosts", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, ok := carrier.ProviderOf(carrier.DefaultProviders, tc.hosts)
+			p, ok := carrier.ProviderOf(carrier.DefaultProviders(), tc.hosts)
 			if p.Name != tc.want || ok != (tc.want != "") {
 				t.Errorf("ProviderOf(%q) = %q, %v; want %q", tc.hosts, p.Name, ok, tc.want)
 			}
 		})
 	}
-	for _, p := range carrier.DefaultProviders {
-		if p.Source == "" || p.Connections == 0 || p.MessagesPerSession == 0 {
+	for _, p := range carrier.DefaultProviders() {
+		if p.Reference == "" || p.Connections == 0 || p.MessagesPerSession == 0 {
 			t.Errorf("provider %+v lacks a source or a ceiling", p)
 		}
 	}
@@ -55,8 +56,7 @@ func providerEngine(mx *carriertest.MX) *carrier.Engine {
 		},
 		IP: map[string][]netip.Addr{"in1.tiny.example": {local}, "in2.tiny.example": {local}},
 	}
-	e.Providers = []carrier.Provider{{Name: "tiny", MXSuffixes: []string{".tiny.example"}, Connections: 2, MessagesPerSession: 2, Source: "proposal"}}
-	e.MessagesPerSession = 100
+	e.Providers = []carrier.Provider{{Name: "tiny", MXSuffixes: []string{".tiny.example"}, Connections: 2, MessagesPerSession: 2, Reference: "proposal"}}
 	return e
 }
 
@@ -137,5 +137,34 @@ func TestDefaultProvidersApply(t *testing.T) {
 	e.Deliver(t.Context(), items(1, "example.com")[0])
 	if p := path(t, e); p.Provider != "google" || p.Ceiling != 5 {
 		t.Errorf("path %+v, want google from DefaultProviders", p)
+	}
+}
+
+func TestDefaultProvidersIsACopy(t *testing.T) {
+	ps := carrier.DefaultProviders()
+	ps[0].Connections = 0
+	ps[0].MXSuffixes[0] = ".changed.example"
+	again := carrier.DefaultProviders()
+	if again[0].Connections == 0 || again[0].MXSuffixes[0] == ".changed.example" {
+		t.Errorf("DefaultProviders()[0] = %+v after changing an earlier result", again[0])
+	}
+}
+
+func TestEngineMessagesPerSessionOverridesTheProvider(t *testing.T) {
+	mx := carriertest.NewMX(t)
+	e := providerEngine(mx)
+	e.MessagesPerSession = func(_ netip.Addr, provider string) int {
+		if provider == "tiny" {
+			return 4
+		}
+		return 0
+	}
+	for range 4 {
+		if out := e.Deliver(t.Context(), items(1, "example.com")[0]); out.Status != carrier.StatusDelivered {
+			t.Fatalf("%+v", out)
+		}
+	}
+	if mx.Connections() != 1 {
+		t.Errorf("connections %d, want 1: 4 messages at the Engine's 4 per session, over the provider's 2", mx.Connections())
 	}
 }

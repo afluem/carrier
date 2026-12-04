@@ -27,7 +27,7 @@ just bench     # benchmarks
 just docs      # serve the documentation site at http://localhost:1313/carrier/
 ```
 
-The recipes run in both Go modules: the root and `sqlqueue/`, which has
+The Go recipes run in both library modules: the root and `sqlqueue/`, which has
 its own `go.mod` so its PostgreSQL driver stays out of carrier's
 dependencies. `sqlqueue`'s tests need `CARRIER_TEST_DATABASE_URL`, a
 PostgreSQL 13 or later database where they create and drop one schema
@@ -61,7 +61,7 @@ version and its `CHANGELOG.md` section, both computed from the commit
 titles since the last release. The first release is 0.1.0
 (`initial-version` in `release-please-config.json`):
 
-- `feat` raises the minor version, `fix` and `perf` the patch version;
+- `feat` raises the minor version, `fix`, `perf` and `revert` the patch version;
 - before 1.0, a breaking change (`!` after the type, and a
   `BREAKING CHANGE:` footer saying how to migrate) raises the minor version;
 - `docs`, `build`, `ci`, `chore`, `refactor` and `test` release nothing and

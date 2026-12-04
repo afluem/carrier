@@ -1,6 +1,7 @@
 package carrier_test
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -45,6 +46,21 @@ func TestMailHostsSkipsInvalidNames(t *testing.T) {
 	}
 }
 
+type partialResolver struct{ carriertest.Resolver }
+
+func (r partialResolver) LookupMX(ctx context.Context, name string) ([]*net.MX, error) {
+	mxs, _ := r.Resolver.LookupMX(ctx, name)
+	return mxs, &net.DNSError{Err: "DNS response contained records which contain invalid names", Name: name}
+}
+
+func TestMailHostsKeepsTheRecordsReturnedWithAnError(t *testing.T) {
+	r := partialResolver{carriertest.Resolver{MX: map[string][]*net.MX{"example.com": {{Host: "mx.example.com.", Pref: 10}}}}}
+	hosts, err := carrier.MailHosts(t.Context(), r, "example.com")
+	if err != nil || !slices.Equal(hosts, []string{"mx.example.com"}) {
+		t.Errorf("MailHosts = %q, %v; want the valid record the resolver returned with its error", hosts, err)
+	}
+}
+
 func TestMailHostsWithoutMX(t *testing.T) {
 	r := carriertest.Resolver{IP: map[string][]netip.Addr{"example.net": {netip.MustParseAddr("192.0.2.1")}}}
 	hosts, err := carrier.MailHosts(t.Context(), r, "example.net")
@@ -61,6 +77,7 @@ func TestMailHostsRefused(t *testing.T) {
 		category bounce.Category
 	}{
 		{"null MX", carriertest.Resolver{MX: map[string][]*net.MX{"example.com": {{Host: ".", Pref: 0}}}}, 556, bounce.CategoryDomainUnknown},
+		{"null MX twice", carriertest.Resolver{MX: map[string][]*net.MX{"example.com": {{Host: ".", Pref: 0}, {Host: ".", Pref: 10}}}}, 556, bounce.CategoryDomainUnknown},
 		{"no MX and no address", carriertest.Resolver{}, 550, bounce.CategoryDomainUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -24,9 +24,10 @@ const (
 	DefaultDialTimeout    = 10 * time.Second
 	DefaultCommandTimeout = 30 * time.Second
 	DefaultDataTimeout    = 2 * time.Minute
-	// MaxReply is the most bytes a session reads for one reply, its
-	// continuation lines included; RFC 5321 section 4.5.3.1.5 sets a
-	// reply line at 512 bytes, so a real server stays far below it.
+	// MaxReply is the size past which a session stops reading one reply,
+	// its continuation lines included; the last read may pass it by less
+	// than 4096 bytes. RFC 5321 section 4.5.3.1.5 sets a reply line at
+	// 512 bytes, so a real server stays far below it.
 	MaxReply = 64 << 10
 )
 
@@ -66,7 +67,10 @@ type Dialer struct {
 	// RootCAs verifies server certificates; nil uses the system's roots.
 	RootCAs *x509.CertPool
 	// DialTimeout bounds the TCP connection, CommandTimeout each command
-	// and its reply, DataTimeout the message and the reply after it.
+	// and its reply, DataTimeout the message and then, again, the reply
+	// after it. The defaults are below the minimums RFC 5321 section
+	// 4.5.3.2 suggests (5 minutes for a command, 10 for the reply after
+	// the message), so a queue retries a stalled server sooner.
 	DialTimeout    time.Duration
 	CommandTimeout time.Duration
 	DataTimeout    time.Duration
@@ -195,7 +199,7 @@ func (d *Dialer) withDefaults() Dialer {
 }
 
 func (s *Session) setup(ctx context.Context, cfg Dialer) error {
-	if _, _, err := s.read(ctx, cfg.CommandTimeout, 220); err != nil {
+	if _, _, err := s.read(ctx, cfg.CommandTimeout, 2); err != nil {
 		return s.setupError(bounce.StageConnect, err)
 	}
 	if err := s.hello(ctx, cfg.HELO); err != nil {
@@ -211,7 +215,7 @@ func (s *Session) setup(ctx context.Context, cfg Dialer) error {
 		}
 		return &Error{Stage: bounce.StageHELO, Reply: Reply{Remote: s.remote}, Temporary: true, Session: true, Err: ErrNoStartTLS}
 	}
-	if _, _, err := s.cmd(ctx, cfg.CommandTimeout, 220, "STARTTLS"); err != nil {
+	if _, _, err := s.cmd(ctx, cfg.CommandTimeout, 2, "STARTTLS"); err != nil {
 		return s.setupError(bounce.StageHELO, err)
 	}
 	tc := &tls.Config{ServerName: s.host, RootCAs: cfg.RootCAs, MinVersion: tls.VersionTLS12}
@@ -246,14 +250,15 @@ func (s *Session) setupError(stage bounce.Stage, err error) *Error {
 	return e
 }
 
-// hello sends EHLO and reads the extensions; a 5xx reply to EHLO falls
-// back to HELO, with no extensions (RFC 5321 section 3.2).
+// hello sends EHLO and reads the extensions; any 5xx reply to EHLO falls
+// back to HELO, with no extensions (RFC 5321 section 3.2 asks for it
+// after "command not recognized").
 func (s *Session) hello(ctx context.Context, name string) error {
-	_, msg, err := s.cmd(ctx, s.timeouts.CommandTimeout, 250, "EHLO %s", name)
+	_, msg, err := s.cmd(ctx, s.timeouts.CommandTimeout, 2, "EHLO %s", name)
 	var te *textproto.Error
 	if errors.As(err, &te) && te.Code >= 500 {
 		s.ext = map[string]string{}
-		_, _, err = s.cmd(ctx, s.timeouts.CommandTimeout, 250, "HELO %s", name)
+		_, _, err = s.cmd(ctx, s.timeouts.CommandTimeout, 2, "HELO %s", name)
 		return err
 	}
 	if err != nil {
@@ -305,7 +310,8 @@ type Result struct {
 	Reply Reply
 	// Refused lists the recipients refused at RCPT, each with its error;
 	// the message went to the others. Send returns it with an error as
-	// well, when every recipient was refused or the session broke.
+	// well, when the error comes after RCPT: every recipient refused, a
+	// refused DATA or message, or a broken session.
 	Refused []Refusal
 }
 
@@ -336,9 +342,11 @@ var queuedAs = regexp.MustCompile(`(?i)\bqueued as ([A-Za-z0-9._-]+)`)
 // the message for no recipient: a refused MAIL, every recipient refused
 // (the first temporary refusal, else the last), a refused DATA or a
 // refused message; a Raw with a bare CR is refused before MAIL
-// (ErrBareCR), permanent. After a
-// failure with a reply, Reset readies the session for the next message;
-// a failure without one breaks the session.
+// (ErrBareCR), permanent. After a failure with a reply other than 421,
+// Reset readies the session for the next message; a 421 or a failed
+// connection breaks the session; a message Send refuses itself
+// (ErrAddress, ErrBareCR, ErrTooLarge, ErrSMTPUTF8) sends nothing and
+// leaves the session as it was.
 func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
 	if s.broken {
 		return Result{}, &Error{Stage: bounce.StageMAIL, Reply: Reply{Remote: s.remote}, Temporary: true, Session: true, Err: ErrClosed}
@@ -356,27 +364,32 @@ func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
 	}
 	mail := "MAIL FROM:<" + m.From + ">"
 	if size, ok := s.ext["SIZE"]; ok {
-		if limit, err := strconv.Atoi(size); err == nil && limit > 0 && len(m.Raw) > limit {
-			e := replyError(bounce.StageMAIL, 552, fmt.Sprintf("5.3.4 the message is %d bytes and %s accepts %d", len(m.Raw), s.host, limit), s.remote, ErrTooLarge)
+		octets := wireSize(m.Raw)
+		if limit, err := strconv.Atoi(size); err == nil && limit > 0 && octets > limit {
+			e := replyError(bounce.StageMAIL, 552, fmt.Sprintf("5.3.4 the message is %d bytes and %s accepts %d", octets, s.host, limit), s.remote, ErrTooLarge)
 			return Result{}, e
 		}
-		mail += " SIZE=" + strconv.Itoa(len(m.Raw))
+		mail += " SIZE=" + strconv.Itoa(octets)
 	}
 	if _, ok := s.ext["8BITMIME"]; ok && !ascii(m.Raw) {
 		mail += " BODY=8BITMIME"
 	}
 	if !ascii([]byte(m.From + strings.Join(m.To, ""))) {
 		if _, ok := s.ext["SMTPUTF8"]; !ok {
-			return Result{}, replyError(bounce.StageMAIL, 553, "5.6.7 "+s.host+" does not offer SMTPUTF8", s.remote, ErrSMTPUTF8)
+			code := 553
+			if !ascii([]byte(m.From)) {
+				code = 550
+			}
+			return Result{}, replyError(bounce.StageMAIL, code, "5.6.7 "+s.host+" does not offer SMTPUTF8", s.remote, ErrSMTPUTF8)
 		}
 		mail += " SMTPUTF8"
 	}
-	if _, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 250, "%s", mail); err != nil {
+	if _, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 2, "%s", mail); err != nil {
 		return Result{}, s.fail(bounce.StageMAIL, err)
 	}
 	var res Result
 	for _, rcpt := range m.To {
-		_, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 25, "RCPT TO:<%s>", rcpt)
+		_, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 2, "RCPT TO:<%s>", rcpt)
 		if err == nil {
 			continue
 		}
@@ -407,7 +420,7 @@ func (s *Session) Send(ctx context.Context, m Message) (Result, error) {
 	if err != nil {
 		return res, s.unconfirmed(err)
 	}
-	code, msg, err := s.read(ctx, s.timeouts.DataTimeout, 250)
+	code, msg, err := s.read(ctx, s.timeouts.DataTimeout, 2)
 	if err != nil {
 		var te *textproto.Error
 		if errors.As(err, &te) {
@@ -429,7 +442,7 @@ func (s *Session) Reset(ctx context.Context) error {
 	if s.broken {
 		return &Error{Stage: bounce.StageMAIL, Reply: Reply{Remote: s.remote}, Temporary: true, Session: true, Err: ErrClosed}
 	}
-	if _, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 250, "RSET"); err != nil {
+	if _, _, err := s.cmd(ctx, s.timeouts.CommandTimeout, 2, "RSET"); err != nil {
 		s.broken = true
 		e := s.fail(bounce.StageMAIL, err)
 		e.Temporary, e.Session = true, true
@@ -443,7 +456,7 @@ func (s *Session) Reset(ctx context.Context) error {
 func (s *Session) Close() error {
 	if !s.broken {
 		ctx, cancel := context.WithTimeout(context.Background(), s.timeouts.CommandTimeout)
-		_, _, _ = s.cmd(ctx, s.timeouts.CommandTimeout, 221, "QUIT")
+		_, _, _ = s.cmd(ctx, s.timeouts.CommandTimeout, 2, "QUIT")
 		cancel()
 	}
 	s.broken = true
@@ -484,7 +497,7 @@ func (s *Session) cmd(ctx context.Context, timeout time.Duration, expect int, fo
 	}
 	s.line("C", line, 0)
 	s.start()
-	code, msg, err := s.text.ReadResponse(expect)
+	code, msg, err := s.response(expect)
 	s.reply(code, msg, err, time.Since(start))
 	return code, msg, err
 }
@@ -494,9 +507,39 @@ func (s *Session) read(ctx context.Context, timeout time.Duration, expect int) (
 	defer stop()
 	start := time.Now()
 	s.start()
-	code, msg, err := s.text.ReadResponse(expect)
+	code, msg, err := s.response(expect)
 	s.reply(code, msg, err, time.Since(start))
 	return code, msg, err
+}
+
+// response reads one reply, its continuation lines included, and checks
+// its code against expect: one digit is the class (2 for 2yz), since a
+// client acts on the first digit alone, and three digits the code. A line
+// may be the code with no text (RFC 5321 section 4.2). Any other reply is
+// a *textproto.Error.
+func (s *Session) response(expect int) (int, string, error) {
+	var code int
+	var text []string
+	for more := true; more; {
+		line, err := s.text.ReadLine()
+		if err != nil {
+			return 0, "", err
+		}
+		if len(line) < 3 || len(line) > 3 && line[3] != ' ' && line[3] != '-' {
+			return 0, "", textproto.ProtocolError("short response: " + line)
+		}
+		code, err = strconv.Atoi(line[:3])
+		if err != nil || code < 100 {
+			return 0, "", textproto.ProtocolError("invalid response code: " + line)
+		}
+		more = len(line) > 3 && line[3] == '-'
+		text = append(text, strings.TrimPrefix(line[3:], line[3:min(4, len(line))]))
+	}
+	msg := strings.Join(text, "\n")
+	if expect < 10 && code/100 != expect || expect >= 10 && code != expect {
+		return code, msg, &textproto.Error{Code: code, Msg: msg}
+	}
+	return code, msg, nil
 }
 
 // deadline bounds the next step by timeout and ends it when ctx is done;
@@ -555,6 +598,22 @@ func bareCR(b []byte) int {
 		}
 	}
 	return -1
+}
+
+// wireSize is the size of raw as DATA sends it, which the SIZE parameter
+// declares (RFC 1870 section 6): each bare LF as CRLF and a final CRLF
+// when raw lacks one, without the doubled dots.
+func wireSize(raw []byte) int {
+	n := len(raw)
+	for i, c := range raw {
+		if c == '\n' && (i == 0 || raw[i-1] != '\r') {
+			n++
+		}
+	}
+	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		n += 2
+	}
+	return n
 }
 
 func ascii(b []byte) bool {

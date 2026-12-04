@@ -14,7 +14,7 @@ if err != nil {
 	return err
 }
 defer q.Close()
-q.OnRecord = func(it carrier.Item, out carrier.Outcome) {
+q.OnRecord = func(_ context.Context, it carrier.Item, out carrier.Outcome) {
 	log.Println(it.ID, out.Status, out.Reason) // runs in parallel
 }
 _, err = q.Add(ctx, carrier.Item{Domain: "example.com", Message: carrier.Message{From: from, To: to, Raw: raw}})
@@ -47,7 +47,7 @@ anyway ([Running several nodes](../several-nodes/)).
 ## Claims
 
 `spoolqueue` claims as `sqlqueue` does: due longest first, at most
-`PerDomain` (10) items of one domain in flight, a `Lease` of 10 minutes,
+`PerDomain` (10) items of one domain in flight, a `Lease` of 15 minutes,
 a new `Item.Claim` per claim, a `Backoff` of one minute doubled up to an
 hour plus up to a tenth at random, and a deferral older than
 `GiveUpAfter` (5 days) bounced with `Reason` `expired`. The index of
@@ -72,9 +72,12 @@ returns. A cold page cache adds the disk's read time.
 
 Each message costs three `fsync` calls (writing it, and deleting it),
 so the disk sets the rate. Measured with `BenchmarkAddClaimDeliver`
-(add, claim, deliver one small message):
+(add, claim, deliver one small message) and
+`BenchmarkAddClaimDeliverParallel` (add and deliver with no claim, 4
+goroutines per CPU: 72 on the 18 CPUs measured), with
+`go test -run '^$' -bench BenchmarkAddClaimDeliver ./spoolqueue/`:
 
-| Disk | One at a time | 72 goroutines |
+| Disk | One at a time | In parallel |
 |---|---|---|
 | macOS, APFS SSD (`F_FULLFSYNC`) | 11.4 ms, about 90 per second | 5.7 ms, about 176 per second |
 | Linux container, overlay on SSD | 0.6 ms, about 1,700 per second | 0.1 ms, about 9,600 per second |
@@ -86,8 +89,9 @@ development platform here, not a production one. Above these rates, use
 ## The files
 
 Each item is one file `<id>.msg` in the directory: a JSON line with the
-item's state, then the message as given to `Add`. Other files in the
-directory are left alone.
+item's state, then the message as given to `Add`. The directory also
+holds the file `lock`, and `Open` deletes every file whose name starts
+with `tmp-`; other files are left alone.
 
 | Field | Meaning |
 |---|---|
@@ -97,6 +101,9 @@ directory are left alone.
 | `due` | when it is due |
 | `attempts` | deferrals so far |
 | `last_reason`, `last_error` | `Reason` and `Err` of the last deferral |
+
+`force`, `last_reason` and `last_error` are left out when empty; times
+are RFC 3339.
 
 The format is a contract: a field is added without bumping `version`,
 and a change that an older reader would misread bumps it.

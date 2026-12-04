@@ -3,6 +3,8 @@ package carrier_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -79,7 +81,7 @@ func TestEngineReusesSessions(t *testing.T) {
 	q := &memQueue{items: items(40, "example.com")}
 	e := engine(mx, q)
 	e.Connections = func(netip.Addr, string) int { return 3 }
-	e.MessagesPerSession = 100
+	e.MessagesPerSession = func(netip.Addr, string) int { return 100 }
 	n, err := e.Once(t.Context())
 	if err != nil || n != 40 {
 		t.Fatalf("Once = %d, %v; want 40", n, err)
@@ -111,7 +113,7 @@ func TestEngineMessagesPerSession(t *testing.T) {
 	q := &memQueue{items: items(5, "example.com")}
 	e := engine(mx, q)
 	e.Connections = func(netip.Addr, string) int { return 1 }
-	e.MessagesPerSession = 2
+	e.MessagesPerSession = func(netip.Addr, string) int { return 2 }
 	if _, err := e.Once(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -1138,7 +1140,7 @@ func TestASpentSessionDoesNotHoldTheOutcomeForQuit(t *testing.T) {
 	})
 	e := engine(mx, &memQueue{})
 	e.Dialer.CommandTimeout = 2 * time.Second
-	e.MessagesPerSession = 1
+	e.MessagesPerSession = func(netip.Addr, string) int { return 1 }
 	start := time.Now()
 	out := e.Deliver(t.Context(), items(1, "example.com")[0])
 	if took := time.Since(start); out.Status != carrier.StatusDelivered || took > 500*time.Millisecond {
@@ -1168,4 +1170,27 @@ func TestOnceClosesIdleSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return mx.Count("QUIT") == 1 })
+}
+
+func TestEngineKeepsTheTLSStateOfEachTransaction(t *testing.T) {
+	cfg, roots := certificate(t, "mx.example.com")
+	mx := carriertest.NewMX(t, func(m *carriertest.MX) { m.TLS = cfg })
+	e := engine(mx, &memQueue{})
+	e.Dialer.RootCAs = roots
+	first := e.Deliver(t.Context(), items(1, "example.com")[0])
+	second := e.Deliver(t.Context(), items(1, "example.com")[0])
+	if first.Status != carrier.StatusDelivered || second.Status != carrier.StatusDelivered || !second.Sessions[0].Reused {
+		t.Fatalf("outcomes %+v and %+v, want two deliveries on one session", first, second)
+	}
+	a, b := first.Sessions[0].TLS, second.Sessions[0].TLS
+	if a == nil || a.Version < tls.VersionTLS12 || a.ServerName != "mx.example.com" || len(a.Certificates) == 0 {
+		t.Fatalf("TLS %+v, want the negotiated version, the server name and the chain", a)
+	}
+	if _, err := x509.ParseCertificate(a.Certificates[0]); err != nil {
+		t.Errorf("leaf: %v", err)
+	}
+	a.Certificates[0][0] ^= 0xff
+	if b.Certificates[0][0] == a.Certificates[0][0] {
+		t.Error("two outcomes share the bytes of one certificate")
+	}
 }

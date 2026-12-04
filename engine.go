@@ -63,9 +63,10 @@ type Item struct {
 	// claim's outcome from the current one's. Empty when the queue does
 	// not fence its claims.
 	Claim string
-	// Force sends the item through the pause and rate the Engine set on
-	// its path after a throttle signal, as a test send asks. An Override's
-	// pause, rate and connection limit still apply.
+	// Force sends the item through the pause the Engine set on its path
+	// after a throttle signal and through the path's rate, its ceiling
+	// (Engine.Rate or the provider's) included, as a test send asks. An
+	// Override's pause, rate and connection limit still apply.
 	Force bool
 }
 
@@ -180,7 +181,9 @@ type Outcome struct {
 	// connection included.
 	Sessions []SessionLog
 	// NotBefore, when set, is the earliest time a deferred item is worth
-	// another attempt: the end of the pause of its path. The queue should
+	// another attempt: the end of the pause of its path, the time its
+	// rate has room, or the time DeferUntil gave Route or Admit. The
+	// queue should
 	// not add its own backoff on top of it.
 	NotBefore time.Time
 	// Signal is Err classified for shaping; a pause or rate the path
@@ -210,6 +213,29 @@ type Line struct {
 	Took time.Duration
 }
 
+// TLSState is what a session's TLS negotiated, as a SessionLog keeps it.
+type TLSState struct {
+	// Version and CipherSuite are crypto/tls values, such as
+	// tls.VersionTLS13.
+	Version, CipherSuite uint16
+	// ServerName is the name the session asked the server for (SNI).
+	ServerName string
+	// Certificates are the server's chain, leaf first, DER encoded; Verify
+	// checks it through Session.TLS.
+	Certificates [][]byte
+}
+
+func tlsState(cs *tls.ConnectionState) *TLSState {
+	if cs == nil {
+		return nil
+	}
+	st := &TLSState{Version: cs.Version, CipherSuite: cs.CipherSuite, ServerName: cs.ServerName}
+	for _, c := range cs.PeerCertificates {
+		st.Certificates = append(st.Certificates, slices.Clone(c.Raw))
+	}
+	return st
+}
+
 // SessionLog is one transaction of an attempt, or one connection that
 // failed before it.
 type SessionLog struct {
@@ -221,8 +247,9 @@ type SessionLog struct {
 	// Reused means the transaction ran on a session an earlier message
 	// opened, so Lines start at MAIL and the TLS fields describe that
 	// earlier setup.
-	Reused          bool
-	TLS             *tls.ConnectionState
+	Reused bool
+	// TLS is what the session's TLS negotiated, nil in clear text.
+	TLS             *TLSState
 	Verified        bool
 	OfferedStartTLS bool
 	// Policy is the recipient domain's TLS policy, nil when it has none;
@@ -266,7 +293,7 @@ type Engine struct {
 	// the path's rate back.
 	Admit func(ctx context.Context, source netip.Addr, provider string, item Item) error
 	// Providers are the mailbox providers the Engine knows; nil means
-	// DefaultProviders. A path's provider is the first whose MX suffixes
+	// DefaultProviders(). A path's provider is the first whose MX suffixes
 	// match every mail host of the item's domain, else the Site of those
 	// hosts.
 	Providers []Provider
@@ -299,17 +326,19 @@ type Engine struct {
 	// OnTransition, when set, receives each change of a path's state,
 	// connection limit or rate, outside the Engine's lock.
 	OnTransition func(Transition)
-	// MessagesPerSession is the most transactions one session carries to
-	// a provider without its own MessagesPerSession.
-	MessagesPerSession int
+	// MessagesPerSession is the most transactions one session from
+	// source carries to provider; nil, or a result below 1, takes the
+	// provider's MessagesPerSession, else DefaultMessagesPerSession.
+	MessagesPerSession func(source netip.Addr, provider string) int
 	// IdleTimeout is how long a session waits for the next message.
 	IdleTimeout time.Duration
 	// AttemptTimeout is how long an attempt may wait for a session before
 	// it starts a transaction; then it is deferred with ReasonTimeout. A
 	// transaction once started runs to its end under the Dialer's
 	// timeouts, so a queue's lease must exceed AttemptTimeout plus one
-	// transaction (DataTimeout and a few CommandTimeouts): with the
-	// defaults, 5 + 4 minutes. 0 is DefaultAttemptTimeout.
+	// transaction (DataTimeout twice and a CommandTimeout for each of
+	// MAIL, DATA and every RCPT): with the defaults and one recipient,
+	// 5 + 5.5 minutes. 0 is DefaultAttemptTimeout.
 	AttemptTimeout time.Duration
 	// MaxAddresses is the most mail host addresses one attempt connects
 	// to, and MaxSessions the most new sessions it opens that complete
@@ -373,7 +402,9 @@ type route struct {
 // Run delivers until ctx ends, then waits for the items in flight and
 // calls Close. Ending ctx stops the waits (for a rate, a session, a
 // claim) at once; a transaction whose DATA the server answered runs to
-// its reply, so Run returns within the Dialer's DataTimeout. It keeps up to Batch items in flight and claims more once
+// its reply, so Run returns within twice the Dialer's DataTimeout, the
+// time Queue.Record takes and one CommandTimeout for Close. It keeps up
+// to Batch items in flight and claims more once
 // half of them are done, so a slow item holds only its own place; when
 // the queue has fewer than it asked for, it claims again after Interval.
 // It keeps sessions for reuse again, after an earlier Close.
@@ -455,8 +486,8 @@ func (e *Engine) handle(ctx context.Context, it Item) {
 // recordBackoff is the wait before each retry of Record.
 var recordBackoff = [RecordTries - 1]time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
 
-// record stores out with Queue.Record, retrying RecordTries times, and
-// hands a last failure to OnRecordError.
+// record stores out with Queue.Record, in up to RecordTries calls, and
+// hands the last failure to OnRecordError.
 func (e *Engine) record(ctx context.Context, it Item, out Outcome) {
 	var err error
 	for try := range RecordTries {
@@ -680,7 +711,7 @@ func (e *Engine) session(ctx context.Context, r route, host string, addr netip.A
 	l := &SessionLog{Source: src.Addr, Host: host, Started: e.now(), Policy: r.policy}
 	if c != nil {
 		l.Reused, l.Remote = true, c.s.Remote()
-		l.TLS, l.Verified, l.OfferedStartTLS = c.s.TLS(), c.s.Verified(), c.s.OfferedStartTLS()
+		l.TLS, l.Verified, l.OfferedStartTLS = tlsState(c.s.TLS()), c.s.Verified(), c.s.OfferedStartTLS()
 		c.setLog(l)
 		return c, nil
 	}
@@ -700,7 +731,7 @@ func (e *Engine) session(ctx context.Context, r route, host string, addr netip.A
 		if err == nil {
 			c.s = s
 			l.Remote = s.Remote()
-			l.TLS, l.Verified, l.OfferedStartTLS = s.TLS(), s.Verified(), s.OfferedStartTLS()
+			l.TLS, l.Verified, l.OfferedStartTLS = tlsState(s.TLS()), s.Verified(), s.OfferedStartTLS()
 			l.TLSResult = tlsResult(s, nil, mode, host, r.policy, e.Dialer.RootCAs)
 			return c, nil
 		}

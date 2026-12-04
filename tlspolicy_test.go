@@ -31,6 +31,9 @@ func TestTLSPolicyMatches(t *testing.T) {
 			t.Errorf("Matches(%q) = %v, want %v", host, got, want)
 		}
 	}
+	if w := (&carrier.TLSPolicy{MX: []string{"*.exa*mple.com"}}); w.Matches("x.exa*mple.com") {
+		t.Error("a pattern with a second * matched; want no match")
+	}
 	k := &carrier.TLSPolicy{MX: []string{"key.example.org", "*.mx.example.org"}}
 	for _, host := range []string{"\u212Aey.example.org", "a.mx.e\u212Aample.org"} {
 		if k.Matches(host) {
@@ -85,7 +88,7 @@ func TestTLSResults(t *testing.T) {
 			return func(m *carriertest.MX) { m.TLS = cfg }, roots
 		}, testing_, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSCertificateHostMismatch}},
 		{"expired under testing", func(t *testing.T) (func(*carriertest.MX), *x509.CertPool) {
-			cfg, roots := carriertest.Certificate(t, "mx.example.com", time.Now().Add(-time.Hour))
+			cfg, roots := carriertest.Certificate(t, "mx.example.com", func(l *carriertest.Leaf) { l.NotAfter = time.Now().Add(-time.Hour) })
 			return func(m *carriertest.MX) { m.TLS = cfg }, roots
 		}, testing_, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSCertificateExpired}},
 		{"host outside the testing policy", valid, otherMX, carrier.StatusDelivered, []carrier.TLSResult{carrier.TLSValidationFailure}},

@@ -2,12 +2,12 @@
 // and examples: an Engine runs on it with no database. It loses every item
 // when the process ends, so production needs a durable Queue.
 //
-//	q := &memqueue.Queue{OnRecord: func(it carrier.Item, out carrier.Outcome) {
+//	q := &memqueue.Queue{OnRecord: func(_ context.Context, it carrier.Item, out carrier.Outcome) {
 //		log.Println(it.ID, out.Status, out.Reason)
 //	}}
-//	q.Add(carrier.Item{Domain: "example.com", Message: msg})
+//	_, err := q.Add(ctx, carrier.Item{Domain: "example.com", Message: msg})
 //	e := &carrier.Engine{Queue: q, Resolver: net.DefaultResolver, Dialer: d}
-//	err := e.Run(ctx)
+//	err = e.Run(ctx)
 package memqueue
 
 import (
@@ -22,8 +22,9 @@ import (
 )
 
 // DefaultLease is how long a claimed item stays claimed when Queue.Lease
-// is 0: more than carrier.DefaultAttemptTimeout plus one transaction.
-const DefaultLease = 10 * time.Minute
+// is 0: more than carrier.DefaultAttemptTimeout plus one transaction at
+// its timeouts (10m30s for one recipient, 30s more for each other one).
+const DefaultLease = 15 * time.Minute
 
 // DefaultPerDomain is how many items of one recipient domain may be
 // claimed and not yet recorded when Queue.PerDomain is 0: twice
@@ -44,11 +45,12 @@ type Queue struct {
 	// PerDomain caps the items of one Item.Domain claimed and not yet
 	// recorded; 0 is DefaultPerDomain, below 0 sets no cap.
 	PerDomain int
-	// OnRecord, when set, receives each outcome Record stores, after the
+	// OnRecord, when set, receives each outcome Record stores, with
+	// Record's ctx, after the
 	// item's new state, outside the queue's lock; the Engine records
 	// items in parallel, so it may run from several goroutines at once. A
 	// delivered or bounced item has left the queue by then.
-	OnRecord func(carrier.Item, carrier.Outcome)
+	OnRecord func(context.Context, carrier.Item, carrier.Outcome)
 	// Now is the queue's clock; nil is time.Now.
 	Now func() time.Time
 
@@ -67,7 +69,8 @@ type entry struct {
 }
 
 // Add stores item, due now, and returns it with the ID the queue gave it.
-func (q *Queue) Add(item carrier.Item) carrier.Item {
+// It never fails; the error matches the other queues' Add.
+func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.items == nil {
@@ -76,7 +79,7 @@ func (q *Queue) Add(item carrier.Item) carrier.Item {
 	q.seq++
 	item.ID, item.Claim = strconv.Itoa(q.seq), ""
 	q.items[item.ID] = &entry{item: item, seq: q.seq, due: q.now()}
-	return item
+	return item, nil
 }
 
 // Len returns how many items are in the queue: due, waiting or claimed.
@@ -131,7 +134,7 @@ func (q *Queue) Claim(_ context.Context, max int) ([]carrier.Item, error) {
 // deferral under a claim the item no longer has changes nothing, and an
 // outcome for an item no longer in the queue is ignored, so the same
 // outcome may arrive twice.
-func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome) error {
+func (q *Queue) Record(ctx context.Context, item carrier.Item, out carrier.Outcome) error {
 	q.mu.Lock()
 	e, ok := q.items[item.ID]
 	switch {
@@ -150,7 +153,7 @@ func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome
 	}
 	q.mu.Unlock()
 	if q.OnRecord != nil {
-		q.OnRecord(item, out)
+		q.OnRecord(ctx, item, out)
 	}
 	return nil
 }

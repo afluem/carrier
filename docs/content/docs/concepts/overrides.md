@@ -31,7 +31,8 @@ every node applies the same list.
 `PreviewOverride(o)` answers "what would this do" before anyone does it,
 and changes nothing: no override, no transition, no path state. It
 returns the error `Override` would return, or the `PathStatus` of each
-path the Engine has used that `o` would hold, as of now, with `o` in
+path the Engine has used that `o` would hold, or that the override its
+`Key` names holds now, as of now, with `o` in
 force (in place of the override its `Key` names, under that ID; else
 under `PreviewID`). The statuses show the effective limits and what
 binds them (`LimitBy`, `RateBy`), the restrictions that stay (a signal's
@@ -52,7 +53,8 @@ overrides, and enough to predict what comes next:
   override's (`OverrideUntil`, `PauseOverride`), so cancelling an
   override shows whether the path resumes;
 - what sets the limit and the rate (`LimitBy`, `RateBy`: `ceiling`,
-  `controller` or `override`, with the override's ID);
+  `controller` or `override`, with the override's ID; `RateBy` is empty
+  when the path has no rate);
 - the controller's own limit and rate (`Learned`, `LearnedRate`);
 - when they recover (`CleanToRaise` deliveries, `NextRateStep`).
 
@@ -61,13 +63,16 @@ overrides, and enough to predict what comes next:
 `OnTransition` receives each change with the limits before and after,
 its `Cause`, the signal, and the actor, override and reason behind it,
 for events and reports. Every override set, changed, cancelled or
-expired is a `Transition` on each path it holds, even when no limit
-moves, so an audit log built from `OnTransition` misses none:
+expired is a `Transition` on each path it holds that the Engine has
+used, even when no limit moves; an expiry is emitted at the path's next
+use or `Paths` call. An override on a path not used yet emits none, so
+an audit log also records the `Override`, `SetOverrides` and
+`CancelOverride` calls:
 
 | `Cause` | When | Actor |
 |---|---|---|
 | `signal` | a signal lowered the limit or rate, or paused the path | none |
-| `ramp` | clean deliveries raised the limit, or a clean interval the rate | none |
+| `ramp` | clean deliveries raised the limit, a clean interval the rate, or a ceiling changed | none |
 | `pause-ended` | a pause from a signal ended | none |
 | `override-set` | an override was added | the override's |
 | `override-changed` | a keyed override got new fields | the override's |
