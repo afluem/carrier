@@ -74,6 +74,9 @@ release: carrier is a library and ships no binaries.
 a commit that touches only it releases `sqlqueue/vX.Y.Z` (its
 `sqlqueue/CHANGELOG.md`), never carrier. It requires a released carrier
 version, so a change that needs new carrier API is two pull requests:
-carrier first, then `sqlqueue/go.mod` raised to that release.
+carrier first, then `sqlqueue/go.mod` raised to that release. After
+each release, the workflow marks the carrier release Latest again, so
+the repository page and `releases/latest` never point at a `sqlqueue`
+release.
 
 Until v1.0, a minor version may change the API.

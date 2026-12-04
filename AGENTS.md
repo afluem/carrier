@@ -109,7 +109,10 @@ Instructions for coding agents working on this repository.
   the claims live in memory, as in `memqueue`; `load` reads the state
   lines at `Open`. Each `entry`'s `io` mutex serializes its records,
   and `writing` keeps `Claim` off an item whose record is on its way to
-  disk, so a deferral never brings back a deleted item. `lock_flock.go`
+  disk, so a deferral never brings back a deleted item. `life` (read by
+  `Add`, `Claim` and `Record`, written by `Close`) makes `Close` wait for
+  them, and `closed` makes later calls return `ErrClosed`, so no file
+  changes after the directory lock is released. `lock_flock.go`
   (flock) and `lock_other.go` (an `O_EXCL` file) own the directory. The
   file format in `docs/content/docs/guides/spool-queue.md` is a stored
   contract (`FormatVersion`), as are its measured rates
@@ -128,7 +131,8 @@ Instructions for coding agents working on this repository.
   `next_attempt_at`; `Record` locks the row, drops a stale deferral,
   turns a deferral past `GiveUpAfter` into a bounce with
   `carrier.ReasonExpired`, deletes a final item and runs `OnRecord` in
-  the same transaction. `Migrate` applies `migrations` under an advisory
+  the same transaction. Without `Queue.Now`, `now()` passes NULL and
+  each statement takes the database's `now()`. `Migrate` applies `migrations` under an advisory
   lock; the table in `docs/content/docs/guides/postgres-queue.md` is a
   stored contract: a schema change is a new entry in `migrations`, bumps
   `SchemaVersion` and updates that table. Tests run on
@@ -160,7 +164,8 @@ Instructions for coding agents working on this repository.
   `CHANGELOG.md` (written by the first release): the release state, for
   two packages, the root (`vX.Y.Z`) and `sqlqueue` (`sqlqueue/vX.Y.Z`).
   `.github/workflows/release.yml` runs release-please on every push to
-  `main`; merging its pull request tags the versions.
+  `main`; merging its pull request tags the versions, then marks the
+  root's release Latest, so a `sqlqueue` release never takes it.
 - `docs/`: the documentation site, published to GitHub Pages by
   `.github/workflows/docs.yml`. It is a Hugo module with its own `go.mod`
   that imports `github.com/afluem/hugo-template`. The site holds only
