@@ -482,3 +482,57 @@ func TestClaimScansTheLongestDueFirst(t *testing.T) {
 		t.Errorf("claimed %+v, want %s, due longest though added last", got, last.ID)
 	}
 }
+
+func TestWithoutNowTheDatabaseIsTheClock(t *testing.T) {
+	db := open(t)
+	q := &Queue{DB: db, Lease: time.Minute, Backoff: func(int) time.Duration { return time.Hour }}
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var txNow time.Time
+	if err := tx.QueryRowContext(t.Context(), `SELECT now()`).Scan(&txNow); err != nil {
+		t.Fatal(err)
+	}
+	added, err := q.AddTx(t.Context(), tx, item("example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created, due time.Time
+	if err := tx.QueryRowContext(t.Context(), `SELECT created_at, next_attempt_at FROM carrier_queue WHERE id = $1`, added.ID).Scan(&created, &due); err != nil {
+		t.Fatal(err)
+	}
+	if !created.Equal(txNow) || !due.Equal(txNow) {
+		t.Fatalf("created %v, due %v; want the transaction's now() %v", created, due, txNow)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	claimed, err := q.Claim(t.Context(), 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("Claim = %v, %v", claimed, err)
+	}
+	var lease time.Duration
+	if err := db.QueryRowContext(t.Context(), `SELECT (extract(epoch FROM next_attempt_at - now()) * 1e9)::bigint FROM carrier_queue WHERE id = $1`, added.ID).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+	if lease <= 55*time.Second || lease > time.Minute {
+		t.Fatalf("the lease ends %v after the database's now(), want about a minute", lease)
+	}
+	other := &Queue{DB: db}
+	if got, err := other.Claim(t.Context(), 1); err != nil || len(got) != 0 {
+		t.Fatalf("a second node claimed %v, %v under the lease", got, err)
+	}
+
+	if err := q.Record(t.Context(), claimed[0], carrier.Outcome{Status: carrier.StatusDeferred}); err != nil {
+		t.Fatal(err)
+	}
+	var wait time.Duration
+	if err := db.QueryRowContext(t.Context(), `SELECT (extract(epoch FROM next_attempt_at - now()) * 1e9)::bigint FROM carrier_queue WHERE id = $1`, added.ID).Scan(&wait); err != nil {
+		t.Fatal(err)
+	}
+	if wait <= 59*time.Minute || wait > time.Hour {
+		t.Fatalf("the deferral is due %v after the database's now(), want the hour of Backoff", wait)
+	}
+}

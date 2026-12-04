@@ -256,6 +256,57 @@ func TestOneOwnerAtATime(t *testing.T) {
 	open(t, dir)
 }
 
+func TestNothingTouchesTheSpoolAfterClose(t *testing.T) {
+	dir := t.TempDir()
+	q := open(t, dir)
+	added, err := q.Add(t.Context(), item("example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.Claim(t.Context(), 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("Claim = %v, %v", claimed, err)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := open(t, dir)
+	if err := q.Record(t.Context(), claimed[0], carrier.Outcome{Status: carrier.StatusDelivered}); !errors.Is(err, ErrClosed) {
+		t.Errorf("Record after Close = %v, want ErrClosed", err)
+	}
+	if got, err := q.Claim(t.Context(), 1); !errors.Is(err, ErrClosed) || len(got) != 0 {
+		t.Errorf("Claim after Close = %v, %v; want ErrClosed", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, added.ID+ext)); err != nil {
+		t.Fatalf("the late Record removed the item the next owner holds: %v", err)
+	}
+	again, err := next.Claim(t.Context(), 1)
+	if err != nil || len(again) != 1 || again[0].ID != added.ID {
+		t.Fatalf("the next owner's Claim = %v, %v; want the item again", again, err)
+	}
+}
+
+func TestCloseWaitsForACallUnderWay(t *testing.T) {
+	q := open(t, t.TempDir())
+	q.life.RLock()
+	closed := make(chan error, 1)
+	go func() { closed <- q.Close() }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a call held the spool")
+	case <-time.After(50 * time.Millisecond):
+	}
+	q.life.RUnlock()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return after the call ended")
+	}
+}
+
 func TestFinalOutcomesRemoveTheFiles(t *testing.T) {
 	dir := t.TempDir()
 	q := open(t, dir)

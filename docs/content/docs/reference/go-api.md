@@ -46,7 +46,9 @@ Sentinel values for `errors.Is`. A delivery failure wraps one in an
 
 - `spoolqueue.Open`, `Queue`: a durable `carrier.Queue` in a local
   directory ([Spool queue](../../guides/spool-queue/)). `Add` stores an
-  item, `Len` counts them, `Close` releases the directory; `Lease`,
+  item, `Len` counts them, `Close` waits for the calls under way and
+  releases the directory, after which `Add`, `Claim` and `Record` return
+  `ErrClosed`; `Lease`,
   `PerDomain`, `Backoff`, `GiveUpAfter` and `Now` tune it; `OnRecord`
   receives each outcome once it is on disk.
 - `ErrLocked`, `ErrClosed`, `FormatVersion`.
@@ -58,7 +60,9 @@ A separate module, `github.com/afluem/carrier/sqlqueue`
 
 - `sqlqueue.Queue`: a `carrier.Queue` on PostgreSQL. `Add` and `AddTx`
   store an item; `Lease`, `PerDomain`, `Backoff`, `GiveUpAfter` and
-  `Now` tune it; `OnRecord` runs in the recording transaction.
+  `Now` tune it (without `Now`, due times, leases and ages follow the
+  database's `now()`, one clock for every node); `OnRecord` runs in the
+  recording transaction.
 - `sqlqueue.Migrate`, `SchemaVersion`, `ErrSchemaVersion`: the table and
   its version.
 

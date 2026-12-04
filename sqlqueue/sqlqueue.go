@@ -70,7 +70,9 @@ type Queue struct {
 	// claim, a deferral already stored, or an outcome for an item no
 	// longer queued, stores nothing and does not call it.
 	OnRecord func(ctx context.Context, tx *sql.Tx, item carrier.Item, out carrier.Outcome) error
-	// Now is the queue's clock; nil is time.Now.
+	// Now is the queue's clock; nil is the database's now(), so nodes
+	// whose clocks differ share one clock for leases, due times and ages.
+	// Outcome.NotBefore is a time on the caller's clock either way.
 	Now func() time.Time
 }
 
@@ -96,7 +98,7 @@ func (q *Queue) add(ctx context.Context, db execer, item carrier.Item) (carrier.
 	var id int64
 	err = db.QueryRowContext(ctx, `
 INSERT INTO carrier_queue (domain, mail_from, recipients, raw, force, next_attempt_at, created_at)
-VALUES ($1, $2, ARRAY(SELECT jsonb_array_elements_text($3::jsonb)), $4, $5, $6, $6)
+VALUES ($1, $2, ARRAY(SELECT jsonb_array_elements_text($3::jsonb)), $4, $5, coalesce($6::timestamptz, now()), coalesce($6::timestamptz, now()))
 RETURNING id`,
 		item.Domain, item.Message.From, string(to), item.Message.Raw, item.Force, q.now()).Scan(&id)
 	if err != nil {
@@ -113,15 +115,16 @@ func (q *Queue) Claim(ctx context.Context, max int) ([]carrier.Item, error) {
 	if max <= 0 {
 		return nil, nil
 	}
-	now := q.now()
 	rows, err := q.DB.QueryContext(ctx, `
-WITH busy AS (
+WITH clock AS (
+	SELECT coalesce($1::timestamptz, now()) AS now
+), busy AS (
 	SELECT domain, count(*) AS n FROM carrier_queue
-	WHERE state = 'sending' AND next_attempt_at > $1
+	WHERE state = 'sending' AND next_attempt_at > (SELECT now FROM clock)
 	GROUP BY domain
 ), due AS (
 	SELECT id, domain, next_attempt_at FROM carrier_queue
-	WHERE next_attempt_at <= $1
+	WHERE next_attempt_at <= (SELECT now FROM clock)
 	ORDER BY next_attempt_at, id
 	LIMIT $3
 	FOR UPDATE SKIP LOCKED
@@ -134,10 +137,10 @@ WITH busy AS (
 	LIMIT $2
 )
 UPDATE carrier_queue c
-SET state = 'sending', claims = c.claims + 1, next_attempt_at = $5
+SET state = 'sending', claims = c.claims + 1, next_attempt_at = (SELECT now FROM clock) + $5 * interval '1 microsecond'
 FROM picked WHERE c.id = picked.id
 RETURNING c.id, c.domain, c.mail_from, array_to_json(c.recipients)::text, c.raw, c.force, c.claims`,
-		now, max, max*ScanFactor, q.perDomain(), now.Add(q.lease()))
+		q.now(), max, max*ScanFactor, q.perDomain(), q.lease().Microseconds())
 	if err != nil {
 		return nil, fmt.Errorf("sqlqueue: claim: %w", err)
 	}
@@ -186,16 +189,16 @@ func (q *Queue) Record(ctx context.Context, item carrier.Item, out carrier.Outco
 		attempts int
 		created  time.Time
 		state    string
+		now      time.Time
 	)
-	err = tx.QueryRowContext(ctx, `SELECT claims, attempts, created_at, state FROM carrier_queue WHERE id = $1 FOR UPDATE`, id).
-		Scan(&claims, &attempts, &created, &state)
+	err = tx.QueryRowContext(ctx, `SELECT claims, attempts, created_at, state, coalesce($2::timestamptz, now()) FROM carrier_queue WHERE id = $1 FOR UPDATE`, id, q.now()).
+		Scan(&claims, &attempts, &created, &state, &now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("sqlqueue: record: %w", err)
 	}
-	now := q.now()
 	if out.Status == carrier.StatusDeferred {
 		if item.Claim != strconv.FormatInt(claims, 10) || state != "sending" {
 			return nil
@@ -235,11 +238,12 @@ WHERE id = $1`, id, attempts, due, string(out.Reason), last)
 	return nil
 }
 
-func (q *Queue) now() time.Time {
+// now is Now as a query argument, or NULL for the database's clock.
+func (q *Queue) now() sql.NullTime {
 	if q.Now != nil {
-		return q.Now()
+		return sql.NullTime{Time: q.Now(), Valid: true}
 	}
-	return time.Now()
+	return sql.NullTime{}
 }
 
 func (q *Queue) lease() time.Duration {

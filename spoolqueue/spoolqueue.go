@@ -59,7 +59,7 @@ const FormatVersion = 1
 // another, holds the spool.
 var ErrLocked = errors.New("spoolqueue: the spool is open elsewhere")
 
-// ErrClosed is returned by Add after Close.
+// ErrClosed is returned by Add, Claim and Record after Close.
 var ErrClosed = errors.New("spoolqueue: closed")
 
 const (
@@ -98,6 +98,11 @@ type Queue struct {
 
 	dir    string
 	unlock func() error
+
+	// life is held for reading by Add, Claim and Record while they touch
+	// the spool, and for writing by Close, which waits for them before it
+	// releases the lock on the directory.
+	life sync.RWMutex
 
 	mu      sync.Mutex
 	items   map[string]*entry
@@ -258,10 +263,14 @@ func (q *Queue) readMeta(id string) (meta, error) {
 	return m, nil
 }
 
-// Close releases the spool. Items in flight stay on disk and are due again
-// at the next Open; Record after Close still stores outcomes, but Add
-// returns ErrClosed.
+// Close waits for the Add, Claim and Record calls under way, then
+// releases the spool. Items in flight stay on disk and are due again at
+// the next Open, which another process may hold from then on, so Add,
+// Claim and Record after Close return ErrClosed and touch no file: an
+// outcome recorded too late is lost, and its item is delivered again.
 func (q *Queue) Close() error {
+	q.life.Lock()
+	defer q.life.Unlock()
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
@@ -281,6 +290,8 @@ func (q *Queue) Len() int {
 // Add stores item, due now, on disk and returns it with the ID the queue
 // gave it.
 func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) {
+	q.life.RLock()
+	defer q.life.RUnlock()
 	q.mu.Lock()
 	closed := q.closed
 	q.mu.Unlock()
@@ -313,7 +324,13 @@ func (q *Queue) Add(_ context.Context, item carrier.Item) (carrier.Item, error) 
 // line is renamed with the suffix ".corrupt", and any other error frees
 // the item for a later Claim.
 func (q *Queue) Claim(_ context.Context, max int) ([]carrier.Item, error) {
+	q.life.RLock()
+	defer q.life.RUnlock()
 	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return nil, ErrClosed
+	}
 	now := q.now()
 	q.expire(now)
 	limit := q.perDomain()
@@ -393,7 +410,13 @@ var errNoStateLine = errors.New("no state line")
 // outcome for an item no longer queued is ignored, so the same outcome
 // may arrive twice.
 func (q *Queue) Record(_ context.Context, item carrier.Item, out carrier.Outcome) error {
+	q.life.RLock()
+	defer q.life.RUnlock()
 	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return ErrClosed
+	}
 	e, ok := q.items[item.ID]
 	q.mu.Unlock()
 	if !ok {
