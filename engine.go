@@ -37,6 +37,10 @@ const (
 	RecordTimeout   = 10 * time.Second
 	DefaultBatch    = 100
 	DefaultInterval = time.Second
+	// DefaultPerDomain is Engine.PerDomain when it is 0: twice
+	// DefaultConnections, the same cap the shipped queues put on one
+	// domain's claimed items.
+	DefaultPerDomain = 2 * DefaultConnections
 )
 
 // Source is where a message leaves from.
@@ -59,6 +63,10 @@ var ErrItem = errors.New("carrier: invalid item")
 
 // ErrNoQueue is what Run and Once return when Engine.Queue is nil.
 var ErrNoQueue = errors.New("carrier: Engine.Queue is nil")
+
+// ErrBusy is the cause of a ReasonBusy deferral: Run or Once claimed an
+// item of a domain that already had Engine.PerDomain items in flight.
+var ErrBusy = errors.New("carrier: domain busy")
 
 // Item is one queued message to the recipients of one domain.
 type Item struct {
@@ -200,6 +208,10 @@ const (
 	// ReasonTimeout: no session was free within Engine.AttemptTimeout
 	// (ErrAttemptTimeout).
 	ReasonTimeout Reason = "timeout"
+	// ReasonBusy: Run or Once claimed the item while its Domain had
+	// Engine.PerDomain items in flight (ErrBusy); it is deferred without
+	// a lookup or session until Interval later.
+	ReasonBusy Reason = "busy"
 	// ReasonExpired: the queue gave up on an item still deferred after
 	// its maximum age and recorded it as bounced; the Engine never sets
 	// it.
@@ -415,8 +427,17 @@ type Engine struct {
 	// Batch is the most items in flight at once: Once claims Batch, Run
 	// keeps up to Batch in flight.
 	Batch int
+	// PerDomain is the most items of one Item.Domain that Run and Once
+	// deliver at once, so one slow destination cannot take every place of
+	// the batch. A claimed item over it is deferred with ReasonBusy, without
+	// a lookup or session, until Interval later. 0 is DefaultPerDomain,
+	// below 0 sets no cap. Keep it at or above the queue's own cap on one
+	// domain, so the Engine never claims an item only to defer it, and
+	// above the Connections of a path it serves.
+	PerDomain int
 	// Interval is the pause after a claim that found fewer items than it
-	// asked for.
+	// asked for, and the longest Run waits with a place free before it
+	// claims fewer items than a tenth of Batch.
 	Interval time.Duration
 	// Clock is the time the Engine shapes by: limits, pauses, overrides,
 	// AttemptTimeout, and its waits for a rate, a session and Interval.
@@ -448,6 +469,9 @@ type Engine struct {
 	closer closer
 	// helo warns once about an attempt with no HELO name.
 	helo sync.Once
+	// fmu guards flight, the items of each Item.Domain in flight.
+	fmu    sync.Mutex
+	flight map[string]int
 }
 
 // route is where the attempts of one item leave from and under which
@@ -466,9 +490,10 @@ type route struct {
 // claim) at once; a transaction whose DATA the server answered runs to
 // its reply, so Run returns within twice the Dialer's DataTimeout, the
 // time Queue.Record takes and one CommandTimeout for Close. It keeps up
-// to Batch items in flight and claims more once
-// half of them are done, so a slow item holds only its own place; when
-// the queue has fewer than it asked for, it claims again after Interval.
+// to Batch items in flight, at most PerDomain of one domain, and claims
+// more once a tenth of the batch is free, or after Interval with any
+// place free, so a slow item holds only its own place; when the queue
+// has fewer than it asked for, it claims again after Interval.
 // It keeps sessions for reuse again, after an earlier Close. It returns
 // at once with ErrNoQueue when Queue is nil, and with an error that wraps
 // ErrAddress when Dialer.HELO cannot go in EHLO.
@@ -481,14 +506,17 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.mu.Unlock()
 	defer e.Close()
 	batch := e.batch()
+	least := max(1, batch/10)
 	sem := make(chan struct{}, batch)
 	done := make(chan struct{}, 1)
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	waited := false
 	for {
 		free := batch - len(sem)
 		short := false
-		if 2*free >= batch {
+		if free >= least || (free > 0 && waited) {
+			waited = false
 			items, err := e.Queue.Claim(ctx, free)
 			if err != nil && ctx.Err() == nil {
 				e.log().Error("carrier: claim", "error", err)
@@ -512,16 +540,18 @@ func (e *Engine) Run(ctx context.Context) error {
 		e.sweep(false)
 		var next <-chan struct{}
 		var tick <-chan time.Time
-		if short {
-			tick = e.after(e.interval())
-		} else {
+		if !short {
 			next = done
+		}
+		if short || free > 0 {
+			tick = e.after(e.interval())
 		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-next:
 		case <-tick:
+			waited = true
 		}
 	}
 }
@@ -559,10 +589,50 @@ func (e *Engine) check() error {
 	return nil
 }
 
-// handle delivers it and records its outcome.
+// handle delivers it and records its outcome, or defers it with
+// ReasonBusy when its domain has PerDomain items in flight. The domain's
+// count drops before Record, so it never exceeds the queue's own.
 func (e *Engine) handle(ctx context.Context, it Item) {
-	out := e.Deliver(ctx, it)
+	var out Outcome
+	if n, ok := e.enter(it.Domain); ok {
+		out = e.Deliver(ctx, it)
+		e.leave(it.Domain)
+	} else {
+		out = Outcome{
+			Status:    StatusDeferred,
+			Reason:    ReasonBusy,
+			NotBefore: e.now().Add(e.interval()),
+			Err:       &Error{Stage: bounce.StageConnect, Temporary: true, Err: fmt.Errorf("%w: %d items of %s in flight; Engine.PerDomain caps them", ErrBusy, n, it.Domain)},
+		}
+	}
 	e.record(context.WithoutCancel(ctx), it, out)
+}
+
+// enter counts one more item of domain in flight, unless it has
+// PerDomain already; n is the count it found.
+func (e *Engine) enter(domain string) (n int, ok bool) {
+	e.fmu.Lock()
+	defer e.fmu.Unlock()
+	n = e.flight[domain]
+	if limit := e.perDomain(); limit > 0 && n >= limit {
+		return n, false
+	}
+	if e.flight == nil {
+		e.flight = map[string]int{}
+	}
+	e.flight[domain] = n + 1
+	return n, true
+}
+
+// leave counts one fewer item of domain in flight.
+func (e *Engine) leave(domain string) {
+	e.fmu.Lock()
+	defer e.fmu.Unlock()
+	if e.flight[domain] <= 1 {
+		delete(e.flight, domain)
+		return
+	}
+	e.flight[domain]--
 }
 
 // recordBackoff is the wait before each retry of Record.
@@ -938,6 +1008,13 @@ func (e *Engine) batch() int {
 		return e.Batch
 	}
 	return DefaultBatch
+}
+
+func (e *Engine) perDomain() int {
+	if e.PerDomain == 0 {
+		return DefaultPerDomain
+	}
+	return e.PerDomain
 }
 
 func (e *Engine) interval() time.Duration {

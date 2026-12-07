@@ -27,9 +27,9 @@ import (
 const DefaultLease = 15 * time.Minute
 
 // DefaultPerDomain is how many items of one recipient domain may be
-// claimed and not yet recorded when Queue.PerDomain is 0: twice
-// carrier.DefaultConnections.
-const DefaultPerDomain = 2 * carrier.DefaultConnections
+// claimed and not yet recorded when Queue.PerDomain is 0: the Engine's own
+// cap, carrier.DefaultPerDomain.
+const DefaultPerDomain = carrier.DefaultPerDomain
 
 // Queue keeps items in memory. Its zero value is ready to use, and its
 // fields are read on each call. Claim hands out due items oldest first,

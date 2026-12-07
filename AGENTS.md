@@ -65,7 +65,9 @@ A map of where things live; the doc comments are the reference.
 - `Outcome.Reason` values are a stored contract: add one with its row in
   the table in `docs/content/docs/concepts/outcomes.md` and a case in
   `TestEveryOutcomeSaysWhy` (a reason only a queue sets, `ReasonExpired`,
-  is tested by that queue); never rename one. The step that decides an
+  is tested by that queue, and `ReasonBusy`, set by `Run` and `Once`
+  outside `Deliver`, by `TestPerDomainKeepsASlowDomainFromTakingTheBatch`);
+  never rename one. The step that decides an
   outcome before a session sets it (`deliver`); `reasonOf` derives the
   rest from `Err`.
 - `Transition.Cause` values are a stored contract, as `Outcome.Reason`:
@@ -153,8 +155,13 @@ A map of where things live; the doc comments are the reference.
   belongs to the `Queue` or the caller (`Engine.Admit`); never a
   coordinator the Engine requires. `Outcome.Signal` is how a
   domain-scope signal reaches it. Fairness between destinations is
-  `Queue.Claim`'s order; the Engine adds no scheduler and no busy
+  `Queue.Claim`'s order; the Engine adds no scheduler. Its one busy
+  deferral is `Engine.PerDomain` (`handle`, `ReasonBusy`), whose
+  default equals the shipped queues' per-domain cap and whose count
+  drops before `Record`, so those queues never see it; no other busy
   deferral, which would loop items through the queue.
+- `Run` claims once a tenth of `Batch` is free, or after `Interval` with
+  any place free, so a slow item holds only its own place.
 
 ### Concurrency and time
 

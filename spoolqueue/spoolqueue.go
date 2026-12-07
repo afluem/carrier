@@ -45,9 +45,9 @@ import (
 const DefaultLease = 15 * time.Minute
 
 // DefaultPerDomain is how many items of one recipient domain may be
-// claimed and not yet recorded when Queue.PerDomain is 0: twice
-// carrier.DefaultConnections.
-const DefaultPerDomain = 2 * carrier.DefaultConnections
+// claimed and not yet recorded when Queue.PerDomain is 0: the Engine's own
+// cap, carrier.DefaultPerDomain.
+const DefaultPerDomain = carrier.DefaultPerDomain
 
 // DefaultGiveUpAfter is the age after which a deferred item is bounced
 // when Queue.GiveUpAfter is 0, as RFC 5321 section 4.5.4.1 suggests.

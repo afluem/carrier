@@ -36,9 +36,23 @@ prevents that.
 ## Batches and fairness
 
 `Run` keeps up to `Engine.Batch` (100) items in flight and claims more
-as soon as half of them are done, so a slow item or a slow `Record`
-holds only its own place; a claim that comes back short waits
-`Interval` (1s).
+once a tenth of the batch is free, or after `Interval` (1s) with any
+place free, so a slow item or a slow `Record` holds only its own place:
+with 2% of items on a dead mail host that takes 60 s each and the rest
+at 0.5 s, the slow ones hold about 70 of 100 places and the others
+still flow through the rest. A claim that comes back short waits
+`Interval`.
+
+`Engine.PerDomain` (`DefaultPerDomain`, 10) caps the items of one
+`Item.Domain` that `Run` and `Once` deliver at once, so one slow domain
+cannot take every place. A claimed item over the cap is deferred with
+the reason `busy` (`ErrBusy`), without a lookup or session, and
+`NotBefore` one `Interval` later. The shipped queues cap a domain's
+claimed items at the same default (`PerDomain` of `memqueue`,
+`spoolqueue` and `sqlqueue`), and the Engine counts an item out before
+`Record`, so with them it never defers an item as `busy`; set the
+Engine's cap at or above the queue's, and above the `Connections` of
+a path you raise, or below 0 for no cap.
 
 Fairness between destinations is the queue's: an item waiting for a
 session on a busy path (one at its connection limit, or paused down to
@@ -49,8 +63,10 @@ path at one connection and 300 ms a message, an item for an idle path
 queued behind eight of its items waited 1.8 s instead of a few
 milliseconds. `Claim` should cap the items of one provider, domain or
 tenant it returns per call (for example a quarter of `max`); carrier
-keeps no scheduler of its own and defers nothing for being busy, which
-would send items back to the queue and claim them again in a loop.
+keeps no scheduler of its own, and its only deferral for being busy is
+`PerDomain`'s, which sends items back to the queue and claims them
+again: a queue without a cap on one domain loops a backlog of that
+domain through `Claim` and `Record` once an `Interval`.
 
 ## Recording
 

@@ -32,7 +32,7 @@ Sentinel values for `errors.Is`. A delivery failure wraps one in an
 `*Error` with its stage: `ErrAddress`, `ErrBareCR`, `ErrTooLarge`, `ErrSMTPUTF8`,
 `ErrNoStartTLS`, `ErrTLSHandshake`, `ErrReplyTooLarge`, `ErrClosed`,
 `ErrUnconfirmed`, `ErrPolicyHosts`, `ErrDestination`, `ErrPaused`,
-`ErrRateLimited`, `ErrAttemptTimeout`, `ErrItem`. `Item.Check` and the `Add`
+`ErrRateLimited`, `ErrAttemptTimeout`, `ErrItem`, `ErrBusy`. `Item.Check` and the `Add`
 of `memqueue` and `spoolqueue` return `ErrItem`; `Run` and `Once` return
 `ErrNoQueue`, or `ErrAddress` for a `Dialer.HELO` that cannot go in EHLO. `Engine.Override`,
 `PreviewOverride` and `SetOverrides` return `ErrUnknownPath`; `Restore` returns `ErrSnapshotVersion`.

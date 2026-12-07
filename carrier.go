@@ -60,6 +60,10 @@
 //   - Limits live in the process: one Engine for each sending address,
 //     budgets shared through Engine.Admit, an address moved with
 //     SnapshotSource and Restore.
+//   - Run and Once deliver at most Engine.PerDomain (10) items of one
+//     domain at once and defer the rest with ReasonBusy; keep it at or
+//     above the queue's own cap on one domain and above the Connections
+//     of a path you raise.
 //   - To slow or pause a provider, PreviewOverride then Override, with an
 //     Actor, a Reason and an Until; Paths reads the state. Overrides only
 //     lower limits.

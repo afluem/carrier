@@ -48,6 +48,7 @@ An `Outcome` encodes to JSON under its Go field names, as `PathStatus`,
 | `destination` | `Engine.Destination` refused every address of the mail hosts (`ErrDestination`) |
 | `canceled` | the context ended the attempt |
 | `timeout` | no session on the path was free within `AttemptTimeout` (`ErrAttemptTimeout`) |
+| `busy` | `Run` or `Once` claimed the item while its domain had `Engine.PerDomain` items in flight (`ErrBusy`); deferred without a lookup or session until one `Interval` later |
 | `expired` | the queue gave up on an item still deferred after its maximum age and recorded it as bounced (`GiveUpAfter` of `spoolqueue` and `sqlqueue`); the Engine never sets it |
 
 The values are a contract for stored events: new ones may be added, a

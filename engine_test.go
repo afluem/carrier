@@ -82,6 +82,7 @@ func TestEngineReusesSessions(t *testing.T) {
 	e := engine(mx, q)
 	e.Connections = func(netip.Addr, string) int { return 3 }
 	e.MessagesPerSession = func(netip.Addr, string) int { return 100 }
+	e.PerDomain = -1
 	n, err := e.Once(t.Context())
 	if err != nil || n != 40 {
 		t.Fatalf("Once = %d, %v; want 40", n, err)
@@ -804,44 +805,157 @@ func TestRunWaitsForItemsInFlight(t *testing.T) {
 	}
 }
 
-func TestRunClaimsOnceHalfTheBatchIsFree(t *testing.T) {
+// slowEngine is an engine whose MX holds every RCPT to a domain that
+// starts with "slow" until release closes, each domain on its own path.
+func slowEngine(t *testing.T, q carrier.Queue, slow int) (*carrier.Engine, chan struct{}) {
+	t.Helper()
 	release := make(chan struct{})
 	mx := carriertest.NewMX(t, func(m *carriertest.MX) {
 		m.Reply = func(line string) string {
-			for _, slow := range []string{"user0", "user1", "user2"} {
-				if line == "RCPT TO:<"+slow+"@example.com>" {
-					<-release
-				}
+			if strings.HasPrefix(line, "RCPT") && strings.Contains(line, "@slow") {
+				<-release
 			}
 			return ""
 		}
 	})
-	q := &memQueue{items: items(6, "example.com")}
 	e := engine(mx, q)
-	e.Batch, e.Interval = 4, 10*time.Millisecond
-	left := func() int {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		return len(q.items)
+	e.Dialer.CommandTimeout = time.Minute
+	r := e.Resolver.(carriertest.Resolver)
+	for i := range slow {
+		r.MX[fmt.Sprintf("slow%d.example.org", i)] = []*net.MX{{Host: "mx.example.com.", Pref: 10}}
 	}
+	e.Provider = func(domain string, _ []string) string { return domain }
+	return e, release
+}
+
+// recorded counts the outcomes of q with reason whose provider has
+// prefix.
+func recorded(q *memQueue, prefix string, reason carrier.Reason) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := 0
+	for _, out := range q.outcomes {
+		if out.Reason == reason && strings.HasPrefix(out.Provider, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRunKeepsClaimingWhileSlowDestinationsHoldTheirPlaces(t *testing.T) {
+	const slow, fast = 19, 40
+	q := &memQueue{}
+	for i := range slow {
+		it := items(1, fmt.Sprintf("slow%d.example.org", i))[0]
+		it.ID = "slow" + it.ID + fmt.Sprint(i)
+		q.items = append(q.items, it)
+	}
+	q.items = append(q.items, items(fast, "example.com")...)
+	e, release := slowEngine(t, q, slow)
+	e.Batch, e.Interval = 20, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(t.Context())
 	ran := make(chan error)
 	go func() { ran <- e.Run(ctx) }()
-	time.Sleep(300 * time.Millisecond)
-	if n := left(); n != 2 {
-		t.Errorf("%d items left with 3 of 4 slow, want 2: one free place of 4 claims nothing", n)
+	delivered := func() int {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		n := 0
+		for _, out := range q.outcomes {
+			if out.Status == carrier.StatusDelivered && out.Provider == "example.com" {
+				n++
+			}
+		}
+		return n
 	}
-	close(release)
 	deadline := time.Now().Add(5 * time.Second)
-	for left() > 0 && time.Now().Before(deadline) {
+	for delivered() < fast && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if n := left(); n != 0 {
-		t.Errorf("%d items left once the slow ones ended, want none", n)
-	}
+	got := delivered()
+	close(release)
 	cancel()
 	if err := <-ran; err != nil {
 		t.Fatal(err)
+	}
+	if got != fast {
+		t.Errorf("delivered %d of %d items to a fast destination while %d of 20 places were slow, want all", got, fast, slow)
+	}
+}
+
+func TestPerDomainKeepsASlowDomainFromTakingTheBatch(t *testing.T) {
+	const fast = 8
+	q := &memQueue{items: items(6, "slow0.example.org")}
+	for i, it := range items(fast, "example.com") {
+		it.ID = fmt.Sprint("fast", i)
+		q.items = append(q.items, it)
+	}
+	e, release := slowEngine(t, q, 1)
+	e.Batch, e.PerDomain, e.Interval = 4, 2, 10*time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan error)
+	go func() { ran <- e.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for recorded(q, "example.com", carrier.ReasonDelivered) < fast && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := recorded(q, "example.com", carrier.ReasonDelivered)
+	close(release)
+	cancel()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	if got != fast {
+		t.Errorf("delivered %d of %d items to a fast domain while a slow one had 6 claimed, want all", got, fast)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	busy := 0
+	for id, out := range q.outcomes {
+		if out.Reason != carrier.ReasonBusy {
+			continue
+		}
+		busy++
+		if out.Status != carrier.StatusDeferred || out.NotBefore.IsZero() || !out.Err.Temporary || len(out.Sessions) != 0 || out.Provider != "" {
+			t.Errorf("item %s: %+v, want deferred until a time, with no session or lookup", id, out)
+		}
+	}
+	if busy != 4 {
+		t.Errorf("%d items deferred as busy, want the 4 of the slow domain over PerDomain 2", busy)
+	}
+}
+
+func TestPerDomainDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		perDomain int
+		busy      int
+	}{
+		{name: "0 is DefaultPerDomain", busy: 12 - carrier.DefaultPerDomain},
+		{name: "below 0 sets no cap", perDomain: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &memQueue{items: items(12, "slow0.example.org")}
+			e, release := slowEngine(t, q, 1)
+			e.Batch, e.PerDomain = 12, tc.perDomain
+			done := make(chan int)
+			go func() {
+				n, _ := e.Once(t.Context())
+				done <- n
+			}()
+			if tc.busy > 0 {
+				waitFor(t, func() bool { return recorded(q, "", carrier.ReasonBusy) == tc.busy })
+			}
+			close(release)
+			if n := <-done; n != 12 {
+				t.Fatalf("Once claimed %d, want 12", n)
+			}
+			if got := recorded(q, "", carrier.ReasonBusy); got != tc.busy {
+				t.Errorf("%d items deferred as busy, want %d", got, tc.busy)
+			}
+			if got := recorded(q, "", carrier.ReasonDelivered); got != 12-tc.busy {
+				t.Errorf("%d items delivered, want %d", got, 12-tc.busy)
+			}
+		})
 	}
 }
 
