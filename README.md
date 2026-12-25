@@ -1,4 +1,4 @@
-<img alt="Afluem" src="https://raw.githubusercontent.com/afluem/design-system/main/packages/brand/assets/mark.svg" width="48" height="48">
+<img alt="Afluem" src=".github/mark.svg" width="48" height="48">
 
 # carrier
 
